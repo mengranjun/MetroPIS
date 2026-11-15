@@ -1,0 +1,14 @@
+import { expect, test } from 'vitest';
+import { advancePlayback, playbackPosition } from './playback';
+
+test('looping preview continues its animation clock past the export duration', () => {
+  expect(advancePlayback(2.98, .04, 3, true)).toEqual({elapsed:3.02,finished:false});
+  expect(playbackPosition(3.02,3,true)).toBeCloseTo(.02);
+});
+test('multiple loops preserve fractional elapsed time instead of restarting content', () => {
+  expect(advancePlayback(119.99,.02,3,true).elapsed).toBeCloseTo(120.01);
+});
+test('explicit non-loop mode stops exactly at its selected duration', () => {
+  expect(advancePlayback(2.98,.04,3,false)).toEqual({elapsed:3,finished:true});
+  expect(playbackPosition(30,3,false)).toBe(3);
+});

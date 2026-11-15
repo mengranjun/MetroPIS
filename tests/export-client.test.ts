@@ -1,0 +1,274 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { StudioState } from '../src/model';
+import { DEFAULT_STATE } from '../src/data';
+
+const render = vi.hoisted(() => vi.fn());
+const loadVideo = vi.hoisted(() => vi.fn());
+vi.mock('../src/renderer', () => ({ renderScreen: render, getScreenSize: () => ({ width: 640, height: 360 }) }));
+vi.mock('../src/video', () => ({ createVideoSource: loadVideo }));
+import { exportVideo } from '../src/export';
+
+const state: StudioState = { ...DEFAULT_STATE, presetId: '06C02', duration: 0.01, sound: false, volume: 0.5, loop: false };
+let canvas: any;
+let track: any;
+let fetchMock: ReturnType<typeof vi.fn>;
+let recorder: FakeRecorder | undefined;
+let documentEvents: EventTarget;
+let video: any;
+let disposeVideo: ReturnType<typeof vi.fn>;
+
+class FakeRecorder extends EventTarget {
+  static isTypeSupported(type: string) { return type.startsWith('video/webm'); }
+  state = 'inactive';
+  mimeType = 'video/webm';
+  constructor(_stream: unknown, _options?: unknown) { super(); recorder = this; }
+  start = vi.fn(() => { this.state = 'recording'; });
+  stop() {
+    if (this.state === 'inactive') return;
+    this.state = 'inactive';
+    const data = Object.assign(new Event('dataavailable'), { data: new Blob(['recorded'], { type: this.mimeType }) });
+    this.dispatchEvent(data);
+    this.dispatchEvent(new Event('stop'));
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  render.mockClear();
+  video = { currentTime: 5, play: vi.fn(() => Promise.resolve()), captureStream: vi.fn() };
+  disposeVideo = vi.fn();
+  loadVideo.mockReset().mockResolvedValue({ element: video, dispose: disposeVideo });
+  recorder = undefined;
+  track = { stop: vi.fn() };
+  canvas = {
+    width: 0, height: 0, style: {}, setAttribute: vi.fn(), remove: vi.fn(),
+    captureStream: vi.fn(() => ({ getTracks: () => [track], addTrack: vi.fn() })),
+  };
+  documentEvents = new EventTarget();
+  vi.stubGlobal('document', {
+    hidden: false, createElement: vi.fn(() => canvas), body: { appendChild: vi.fn() },
+    addEventListener: documentEvents.addEventListener.bind(documentEvents),
+    removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+  });
+  vi.stubGlobal('MediaRecorder', FakeRecorder);
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 16));
+  vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+  fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, ffmpeg: true }), { headers: { 'Content-Type': 'application/json' } }))
+    .mockResolvedValueOnce(new Response(new Blob(['mp4'], { type: 'video/mp4' }), { headers: { 'Content-Type': 'video/mp4' } }));
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('browser export lifecycle', () => {
+  it('honors an already cancelled signal before contacting the server', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(exportVideo({ state, scope: 'all', signal: controller.signal, onProgress() {} })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('checks FFmpeg availability before opening a canvas stream', async () => {
+    fetchMock.mockReset().mockResolvedValue(new Response(JSON.stringify({ ok: true, ffmpeg: false })));
+    await expect(exportVideo({ state, scope: 'all', onProgress() {} })).rejects.toThrow(/FFmpeg/);
+    expect(canvas.captureStream).not.toHaveBeenCalled();
+  });
+
+  it('records at least three seconds and uploads the recording as MP4', async () => {
+    const progress = vi.fn();
+    const exporting = exportVideo({ state, scope: 'tv', onProgress: progress });
+    await vi.advanceTimersByTimeAsync(3100);
+    const result = await exporting;
+    expect(result.type).toBe('video/mp4');
+    expect(render.mock.calls[0][2]).toBe(0);
+    expect(render.mock.calls.some((call) => call[2] >= 3)).toBe(true);
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/export');
+    expect(fetchMock.mock.calls[1][1].body).toBeInstanceOf(Blob);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(progress).toHaveBeenLastCalledWith(1, expect.any(String));
+    expect(loadVideo).toHaveBeenCalledOnce();
+    expect(video.currentTime).toBe(0);
+    expect(video.play).toHaveBeenCalledOnce();
+    expect(render.mock.calls.every((call) => call[4]?.video === video)).toBe(true);
+    expect(disposeVideo).toHaveBeenCalledOnce();
+    expect(video.captureStream).not.toHaveBeenCalled();
+  });
+
+  it.each(['overdoor', 'gangway'] as const)('does not load any video for the %s screen', async (scope) => {
+    const exporting = exportVideo({ state, scope, videoFile: new File(['video'], 'clip.mp4'), onProgress() {} });
+    await vi.advanceTimersByTimeAsync(3100);
+    await exporting;
+    expect(loadVideo).not.toHaveBeenCalled();
+    expect(disposeVideo).not.toHaveBeenCalled();
+    expect(render.mock.calls.every((call) => !call[4]?.video)).toBe(true);
+  });
+
+  it.each(['tv', 'all'] as const)('includes the shared default TV video for 14A01 %s exports', async (scope) => {
+    const exporting = exportVideo({ state: { ...state, presetId: '14A01' }, scope, onProgress() {} });
+    await vi.advanceTimersByTimeAsync(3100);
+    await exporting;
+    expect(loadVideo).toHaveBeenCalledExactlyOnceWith(undefined,undefined);
+    expect(render.mock.calls.every((call) => call[4]?.video === video)).toBe(true);
+  });
+
+  it.each(['tv', 'all'] as const)('uses an explicitly imported video for 14A01 %s exports', async (scope) => {
+    const file = new File(['video'], 'selected.mp4', { type: 'video/mp4' });
+    const exporting = exportVideo({ state: { ...state, presetId: '14A01' }, scope, videoFile: file, onProgress() {} });
+    await vi.advanceTimersByTimeAsync(3100);
+    await exporting;
+    expect(loadVideo).toHaveBeenCalledExactlyOnceWith(file, undefined);
+    expect(render.mock.calls.every((call) => call[4]?.video === video)).toBe(true);
+    expect(disposeVideo).toHaveBeenCalledOnce();
+  });
+
+  it('passes an imported clip to the full-screen export without its audio stream', async () => {
+    const file = new File(['video'], 'clip-with-audio.mp4', { type: 'video/mp4' });
+    const controller = new AbortController();
+    const exporting = exportVideo({ state: { ...state, sound: true }, scope: 'all', videoFile: file, signal: controller.signal, onProgress() {} });
+    await vi.advanceTimersByTimeAsync(3100);
+    await exporting;
+    expect(loadVideo).toHaveBeenCalledExactlyOnceWith(file, controller.signal);
+    expect(video.captureStream).not.toHaveBeenCalled();
+    expect(disposeVideo).toHaveBeenCalledOnce();
+  });
+
+  it('reports video loading failures before starting a recording', async () => {
+    loadVideo.mockRejectedValueOnce(new Error('视频无法读取'));
+    await expect(exportVideo({ state, scope: 'tv', onProgress() {} })).rejects.toThrow(/视频/);
+    expect(canvas.captureStream).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the loaded video when silent playback cannot start', async () => {
+    video.play.mockRejectedValueOnce(new Error('playback blocked'));
+    await expect(exportVideo({ state, scope: 'tv', onProgress() {} })).rejects.toThrow(/视频/);
+    expect(disposeVideo).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops tracks and removes the canvas when cancelled during recording', async () => {
+    const controller = new AbortController();
+    const exporting = exportVideo({ state, scope: 'all', signal: controller.signal, onProgress() {} });
+    const rejected = expect(exporting).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await rejected;
+    expect(recorder?.state).toBe('inactive');
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(disposeVideo).toHaveBeenCalledOnce();
+  });
+
+  it('cleans up and reports when MediaRecorder fails', async () => {
+    const exporting = exportVideo({ state, scope: 'all', onProgress() {} });
+    const rejected = expect(exporting).rejects.toThrow(/录制/);
+    await vi.advanceTimersByTimeAsync(100);
+    recorder?.dispatchEvent(new Event('error'));
+    await rejected;
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(disposeVideo).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a backgrounded recording instead of exporting frozen frames', async () => {
+    const exporting = exportVideo({ state, scope: 'all', onProgress() {} });
+    const rejected = expect(exporting).rejects.toThrow(/前台/);
+    await vi.advanceTimersByTimeAsync(100);
+    document.hidden = true;
+    documentEvents.dispatchEvent(new Event('visibilitychange'));
+    await rejected;
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start recording when the page becomes hidden while video is loading', async () => {
+    loadVideo.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      document.hidden = true;
+      documentEvents.dispatchEvent(new Event('visibilitychange'));
+      return { element: video, dispose: disposeVideo };
+    });
+    const exporting = exportVideo({ state, scope: 'tv', onProgress() {} });
+    const rejected = expect(exporting).rejects.toThrow(/前台/);
+    await vi.advanceTimersByTimeAsync(3100);
+    await rejected;
+    expect(recorder?.start).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(disposeVideo).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps long recordings at 120 seconds', async () => {
+    const progress = vi.fn();
+    const exporting = exportVideo({ state: { ...state, duration: 1000 }, scope: 'all', onProgress: progress });
+    await vi.advanceTimersByTimeAsync(120100);
+    await exporting;
+    expect(Math.max(...render.mock.calls.map((call) => call[2]))).toBe(120);
+    expect(progress.mock.calls.every((call) => call[0] >= 0 && call[0] <= 1)).toBe(true);
+  });
+
+  it('mixes imported audio at the chosen volume without connecting speakers', async () => {
+    const audioTrack = { stop: vi.fn() };
+    const tracks = [track];
+    const addTrack = vi.fn((added) => tracks.push(added));
+    canvas.captureStream.mockReturnValue({ getTracks: () => tracks, addTrack });
+    const destination = { stream: { getAudioTracks: () => [audioTrack], getTracks: () => [audioTrack] }, disconnect: vi.fn() };
+    const gain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const source = { buffer: null, loop: false, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn() };
+    const speakers = {};
+    let context: any;
+    vi.stubGlobal('AudioContext', class {
+      state = 'running';
+      destination = speakers;
+      constructor() { context = this; }
+      decodeAudioData() { return Promise.resolve({}); }
+      createMediaStreamDestination() { return destination; }
+      createGain() { return gain; }
+      createBufferSource() { return source; }
+      resume() { return Promise.resolve(); }
+      close = vi.fn(() => { this.state = 'closed'; return Promise.resolve(); });
+    });
+    const imported = new File(['audio'], 'recording.wav', { type: 'audio/wav' });
+    const exporting = exportVideo({ state: { ...state, sound: true, volume: 0.3 }, scope: 'all', audioFile: imported, onProgress() {} });
+    await vi.advanceTimersByTimeAsync(3100);
+    await exporting;
+    expect(gain.gain.value).toBe(0.3);
+    expect(source.connect).toHaveBeenCalledWith(gain);
+    expect(gain.connect).toHaveBeenCalledWith(destination);
+    expect(gain.connect).not.toHaveBeenCalledWith(speakers);
+    expect(addTrack).toHaveBeenCalledWith(audioTrack);
+    expect(source.stop).toHaveBeenCalledOnce();
+    expect(audioTrack.stop).toHaveBeenCalledOnce();
+    expect(context.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes the audio context promptly when cancelled during decoding', async () => {
+    let context: any;
+    vi.stubGlobal('AudioContext', class {
+      state = 'running';
+      constructor() { context = this; }
+      decodeAudioData() { return new Promise(() => {}); }
+      close = vi.fn(() => { this.state = 'closed'; return Promise.resolve(); });
+    });
+    const controller = new AbortController();
+    const exporting = exportVideo({
+      state: { ...state, sound: true }, scope: 'all', audioFile: new File(['audio'], 'audio.wav'),
+      signal: controller.signal, onProgress() {},
+    });
+    const rejected = expect(exporting).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    await rejected;
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

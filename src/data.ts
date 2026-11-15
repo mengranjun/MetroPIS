@@ -1,0 +1,265 @@
+import type { MetroLine, Station, StudioState, TrainPreset } from './model';
+import { CATALOG } from './catalog';
+import { PIS_EVIDENCE } from './pis-evidence';
+import { ROUTE_UPDATES } from './route-data';
+import { TRAIN_NICKNAMES } from './nicknames';
+import { DISPLAY_PROFILES } from './display-profiles';
+
+const stations = (items: string): Station[] => items.split('|').map(item => {
+  const [zh, en, transfers] = item.split('~');
+  return { zh, en, ...(transfers ? { transfers: transfers.split(',') } : {}) };
+});
+export const LINES: MetroLine[] = [
+  { id: '6', name: '6号线', color: '#d80068', stations: stations('东方体育中心~Oriental Sports Center~8,11|灵岩南路~South Lingyan Road|上南路~Shangnan Road|华夏西路~West Huaxia Road|高青路~Gaoqing Road|东明路~Dongming Road~13|高科西路~West Gaoke Road~7|临沂新村~Linyi Xincun|上海儿童医学中心~Shanghai Children’s Medical Center|蓝村路~Lancun Road~4|浦电路~Pudian Road|世纪大道~Century Avenue~2,4,9|源深体育中心~Yuanshen Sports Center|民生路~Minsheng Road~18|北洋泾路~Beiyangjing Road|德平路~Deping Road|云山路~Yunshan Road~14|金桥路~Jinqiao Road|博兴路~Boxing Road|五莲路~Wulian Road|巨峰路~Jufeng Road~12|东靖路~Dongjing Road|五洲大道~Wuzhou Avenue|洲海路~Zhouhai Road|外高桥保税区南~South Waigaoqiao Free Trade Zone|航津路~Hangjin Road|外高桥保税区北~North Waigaoqiao Free Trade Zone|港城路~Gangcheng Road~10') },
+  { id: '1', name: '1号线', color: '#e3002b', stations: stations('莘庄~Xinzhuang~5|上海南站~Shanghai South Railway Station~3,15|徐家汇~Xujiahui~9,11|常熟路~Changshu Road~7|陕西南路~South Shaanxi Road~10,12|一大会址·黄陂南路~Site of the First CPC National Congress · South Huangpi Road~14|人民广场~People’s Square~2,8|新闸路~Xinzha Road|汉中路~Hanzhong Road~12,13|上海火车站~Shanghai Railway Station~3,4|富锦路~Fujin Road') },
+  { id: '2', name: '2号线', color: '#7fba00', stations: stations('蟠祥路·国家会计学院~Panxiang Road · National Accounting Institute|虹桥火车站~Hongqiao Railway Station~10,17|中山公园~Zhongshan Park~3,4|静安寺~Jing’an Temple~7,14|南京西路~West Nanjing Road~12,13|人民广场~People’s Square~1,8|南京东路~East Nanjing Road~10|陆家嘴~Lujiazui~14|东昌路~Dongchang Road|世纪大道~Century Avenue~4,6,9|上海科技馆~Shanghai Science and Technology Museum|龙阳路~Longyang Road~7,16,18|浦东1号2号航站楼~Pudong Airport Terminal 1&2') },
+  { id: '3', name: '3号线', color: '#f8cc00', stations: stations('上海南站~Shanghai South Railway Station|宜山路~Yishan Road|虹桥路~Hongqiao Road|延安西路~West Yan’an Road|中山公园~Zhongshan Park|金沙江路~Jinshajiang Road|曹杨路~Caoyang Road|镇坪路~Zhenping Road|上海火车站~Shanghai Railway Station|江杨北路~North Jiangyang Road') },
+  { id: '4', name: '4号线', color: '#5c2a88', stations: stations('宜山路~Yishan Road|虹桥路~Hongqiao Road|中山公园~Zhongshan Park|曹杨路~Caoyang Road|上海火车站~Shanghai Railway Station|海伦路~Hailun Road|大连路~Dalian Road|浦东大道~Pudong Avenue|世纪大道~Century Avenue~2,6,9|浦电路~Pudian Road|蓝村路~Lancun Road~6|塘桥~Tangqiao|南浦大桥~Nanpu Bridge|西藏南路~South Xizang Road|大木桥路~Damuqiao Road|上海体育场~Shanghai Stadium|上海体育馆~Shanghai Indoor Stadium|宜山路~Yishan Road') },
+  { id: '5', name: '5号线', color: '#a35cab', stations: stations('莘庄~Xinzhuang|春申路~Chunshen Road|银都路~Yindu Road|颛桥~Zhuanqiao|北桥~Beiqiao|剑川路~Jianchuan Road|东川路~Dongchuan Road|奉贤新城~Fengxian Xincheng') },
+  { id: '7', name: '7号线', color: '#ed6f00', stations: stations('美兰湖~Meilan Lake|顾村公园~Gucun Park|上海大学~Shanghai University|镇坪路~Zhenping Road|长寿路~Changshou Road|昌平路~Changping Road|静安寺~Jing’an Temple~2,14|常熟路~Changshu Road|肇嘉浜路~Zhaojiabang Road|花木路~Huamu Road') },
+  { id: '8', name: '8号线', color: '#0099d8', stations: stations('市光路~Shiguang Road|四平路~Siping Road|虹口足球场~Hongkou Football Stadium|曲阜路~Qufu Road|人民广场~People’s Square~1,2|大世界~Dashijie~14|老西门~Laoximen~10|陆家浜路~Lujiabang Road~9|西藏南路~South Xizang Road~4|中华艺术宫~China Art Museum|东方体育中心~Oriental Sports Center~6,11|沈杜公路~Shendu Highway') },
+  { id: '9', name: '9号线', color: '#71c8e8', stations: stations('上海松江站~Shanghai Songjiang Railway Station|松江大学城~Songjiang University Town|七宝~Qibao|宜山路~Yishan Road|徐家汇~Xujiahui~1,11|肇嘉浜路~Zhaojiabang Road~7|嘉善路~Jiashan Road~12|打浦桥~Dapuqiao|马当路~Madang Road~13|陆家浜路~Lujiabang Road~8|小南门~Xiaonanmen|商城路~Shangcheng Road|世纪大道~Century Avenue~2,4,6|杨高中路~Middle Yanggao Road~18|芳甸路~Fangdian Road|蓝天路~Lantian Road|曹路~Caolu') },
+  { id: '10', name: '10号线', color: '#c6afd4', stations: stations('虹桥火车站~Hongqiao Railway Station|虹桥路~Hongqiao Road|交通大学~Jiao Tong University~11|上海图书馆~Shanghai Library|陕西南路~South Shaanxi Road~1,12|新天地~Xintiandi~13|老西门~Laoximen~8|豫园~Yuyuan Garden~14|南京东路~East Nanjing Road~2|天潼路~Tiantong Road~12|四川北路~North Sichuan Road|海伦路~Hailun Road~4|四平路~Siping Road~8|江湾体育场~Jiangwan Stadium|基隆路~Jilong Road') },
+  { id: '11', name: '11号线', color: '#871c2b', stations: stations('嘉定北~Jiading North|南翔~Nanxiang|真如~Zhenru|曹杨路~Caoyang Road|隆德路~Longde Road|江苏路~Jiangsu Road|交通大学~Jiao Tong University|徐家汇~Xujiahui|东方体育中心~Oriental Sports Center|罗山路~Luoshan Road|迪士尼~Disney Resort') },
+  { id: '12', name: '12号线', color: '#007b69', stations: stations('七莘路~Qixin Road|龙华~Longhua|嘉善路~Jiashan Road|陕西南路~South Shaanxi Road|南京西路~West Nanjing Road|汉中路~Hanzhong Road|曲阜路~Qufu Road|天潼路~Tiantong Road|国际客运中心~International Cruise Terminal|巨峰路~Jufeng Road|金海路~Jinhai Road') },
+  { id: '13', name: '13号线', color: '#e89bb5', stations: stations('金运路~Jinyun Road|金沙江路~Jinshajiang Road|隆德路~Longde Road|长寿路~Changshou Road|汉中路~Hanzhong Road|自然博物馆~Shanghai Natural History Museum|南京西路~West Nanjing Road|淮海中路~Middle Huaihai Road|新天地~Xintiandi|马当路~Madang Road|张江路~Zhangjiang Road') },
+  { id: '14', name: '14号线', color: '#808b35', stations: stations('封浜~Fengbang|真如~Zhenru~11|武宁路~Wuning Road~13|武定路~Wuding Road|静安寺~Jing’an Temple~2,7|一大会址·黄陂南路~Site of the First CPC National Congress · South Huangpi Road~1|大世界~Dashijie~8|豫园~Yuyuan Garden~10|陆家嘴~Lujiazui~2|浦东大道~Pudong Avenue~4|源深路~Yuanshen Road|昌邑路~Changyi Road~18|歇浦路~Xiepu Road|云山路~Yunshan Road~6|桂桥路~Guiqiao Road') },
+  { id: '15', name: '15号线', color: '#b6a17b', stations: stations('顾村公园~Gucun Park|祁安路~Qi’an Road|古浪路~Gulang Road|上海西站~Shanghai West Railway Station|梅岭北路~North Meiling Road|大渡河路~Daduhe Road~13|长风公园~Changfeng Park|娄山关路~Loushanguan Road~2|红宝石路~Hongbaoshi Road|桂林路~Guilin Road~9|上海南站~Shanghai South Railway Station~1,3|紫竹高新区~Zizhu High-Tech Park') },
+  { id: '16', name: '16号线', color: '#7ac9c0', stations: stations('龙阳路~Longyang Road|华夏中路~Middle Huaxia Road|罗山路~Luoshan Road|周浦东~Zhoupu East|鹤沙航城~Heshahangcheng|航头东~Hangtou East|新场~Xinchang|野生动物园~Wild Animal Park|惠南~Huinan|惠南东~Huinan East|书院~Shuyuan|临港大道~Lingang Avenue|滴水湖~Dishui Lake') },
+  { id: '17', name: '17号线', color: '#b85b60', stations: stations('虹桥火车站~Hongqiao Railway Station|诸光路~Zhuguang Road|蟠龙路~Panlong Road|徐盈路~Xuying Road|徐泾北城~Xujingbeicheng|嘉松中路~Middle Jiasong Road|赵巷~Zhaoxiang|汇金路~Huijin Road|青浦新城~Qingpu Xincheng|漕盈路~Caoying Road|淀山湖大道~Dianshanhu Avenue|朱家角~Zhujiajiao|东方绿舟~Oriental Land|西岑~Xicen') },
+  { id: '18', name: '18号线', color: '#c4984f', stations: stations('康文路~Kangwen Road|呼兰路~Hulan Road~1|爱辉路~Aihui Road|长江西路~West Changjiang Road|通南路~Tongnan Road|长江南路~South Changjiang Road~3|殷高路~Yingao Road|上海财经大学~Shanghai University of Finance and Economics|复旦大学~Fudan University|国权路~Guoquan Road~10|抚顺路~Fushun Road|江浦路~Jiangpu Road~8|江浦公园~Jiangpu Park~12|平凉路~Pingliang Road|丹阳路~Danyang Road|昌邑路~Changyi Road~14|民生路~Minsheng Road~6|杨高中路~Middle Yanggao Road~9|迎春路~Yingchun Road|龙阳路~Longyang Road~2,7,16|芳芯路~Fangxin Road|北中路~Beizhong Road|莲溪路~Lianxi Road~13|御桥~Yuqiao~11|康桥~Kangqiao|周浦~Zhoupu|繁荣路~Fanrong Road|沈梅路~Shenmei Road|鹤涛路~Hetao Road|下沙~Xiasha|航头~Hangtou') }
+];
+for(const line of LINES)if(ROUTE_UPDATES[line.id])Object.assign(line,ROUTE_UPDATES[line.id]);
+
+function preset(id: string, line: string, alias: string, style: TrainPreset['style'], ledColor: string, description: string, fidelity = '结构示意 · 细节待核验'): TrainPreset {
+  return { id, name: id, line, alias, style, ledColor, description, fidelity, manufacturer: '详见车型资料', era: '运营车型参考', source: `https://zh.wikipedia.org/wiki/上海轨道交通${line}号线` };
+}
+export const PRESETS: TrainPreset[] = [
+  preset('06C01','6','早期阿尔斯通','paper','#f4b83d','门上纸质线路图；早期车内无贯通道 LED。此预设连接处显示“未配置”，电视为通用示意。'),
+  {...preset('06C02','6','纸花木兰','paper','#ffc22e','门上纸质线路图；贯通道细笔画黄色点阵与绿色向下箭头；电视按用户实拍采用左视频、右白底站名。','用户实拍参考 · 字库与时序近似'),manufacturer:'北车长春轨道客车',era:'2009—2010 年制造'},
+  {...preset('06C03','6','电花木兰','dots','#ffc22e','门上单点闪灯线路图；贯通道细笔画黄色点阵与绿色向下箭头；电视按用户实拍采用左视频、右白底站名。','用户实拍参考 · 字库与时序近似'),manufacturer:'北车长春轨道客车',era:'2011—2012 年制造'},
+  {...preset('06C04','6','新一代花木兰','lcd','#ff4a35','门上 LCD 动态线路图，贯通道及中部红色 LED。','结构有资料 · LCD版式为近似'),manufacturer:'中车长春轨道客车',era:'2018—2020 年制造'},
+  preset('01A05','1','经典纸质图','paper','#ff4e38','纸质线路图与端部红色 LED 的结构模拟，改造后的不同批次可能不同。'),
+  preset('01A06','1','LCD 增购列车','lcd','#ff4e38','LCD 线路图、端部及中部红色 LED 的近似示意。'),
+  preset('02A02','2','经典八节编组','dots','#ffb52e','闪灯线路图和 LED 示意，具体改造批次待补充。'),
+  preset('02A05','2','增购列车','lcd','#ff4e38','LCD 动态信息屏通用示意，具体车号版本待核验。'),
+  preset('03A02','3','窗上信息屏','lcd','#ff4e38','LCD 路线图、红色 LED；部分车窗上方配 LCD 信息屏，版式为示意。'),
+  preset('04A01','4','环线经典型','dots','#ffb52e','闪灯线路图、LED 与电视示意。'),
+  preset('05C02','5','六节编组','lcd','#ff4e38','门上 LCD 动态图与车内 LED 的通用近似版式。'),
+  preset('07A01','7','经典型','dots','#ffb52e','闪灯线路图、贯通道 LED 与电视示意。'),
+  preset('08C01','8','阿尔斯通','dots','#ffb52e','门上线路图及车内电视的通用示意。'),
+  preset('08C04','8','LCD 线路图','lcd','#ff5939','LCD 路线图，贯通道和中部橘红色 LED。','结构有资料 · LCD版式为近似'),
+  preset('09A01','9','经典型','paper','#ffb52e','早期纸质线路图、LED 和电视的近似示意，改造状态待核验。'),
+  preset('09A04','9','新一代列车','lcd','#ff4e38','LCD 路线图与 LED 的通用模拟，具体版式待核验。'),
+  preset('10A01','10','全自动驾驶','dots','#ffb52e','闪灯线路图和 LED 的通用模拟。'),
+  preset('10A02','10','增购列车','lcd','#ff4e38','LCD 路线图与 LED 的通用模拟，具体版式待核验。'),
+  preset('11A01','11','经典型','dots','#ffb52e','闪灯线路图、LED 和电视的近似示意。'),
+  preset('12A01','12','六节 A 型','dots','#ffb52e','闪灯线路图、LED 和电视的近似示意。'),
+  preset('13A01','13','六节 A 型','dots','#ffb52e','闪灯线路图、LED 和电视的近似示意。'),
+  {...preset('14A01','14','全自动八节 A 型','lcd','#ff4e38','宽幅 LCD 动态线路图、车内液晶信息屏的近似布局。','实拍可参考 · 版式为近似'),manufacturer:'中车南京浦镇车辆'},
+  preset('15A01','15','全自动六节 A 型','lcd','#ff4e38','LCD 信息屏通用示意，车窗/门上具体布局待核验。'),
+  preset('16A01','16','市域快线','lcd','#ff4e38','LCD 线路图与 LED 通用示意，未模拟快慢车运行图。'),
+  preset('17A01','17','六节 A 型','lcd','#ff4e38','LCD 动态线路图、LED 的近似示意。'),
+  preset('18A01','18','全自动六节 A 型','lcd','#ff4e38','宽幅 LCD 线路图与液晶信息屏通用示意。')
+];
+for (const entry of CATALOG) {
+  if (PRESETS.some(p => p.id === entry.id)) continue;
+  PRESETS.push(preset(entry.id, entry.line, `${entry.status} · 通用示意`, 'lcd', '#ff4e38', `${entry.alias}。此车型仅收录目录，尚无经核验的专用 PIS 模板，暂用通用 LCD 版式示意。`, `${entry.status} · PIS待核验`));
+}
+for (const item of PRESETS) {
+  if (item.id === '06C01') item.gangwayDisplay='none';
+  if (PIS_EVIDENCE[item.id]) Object.assign(item,PIS_EVIDENCE[item.id]);
+  const display=DISPLAY_PROFILES[item.id];
+  if(display){item.ledProfile=display.ledProfile;item.ledColor=display.ledColor??item.ledColor;item.backToBackDisplay=display.backToBackDisplay;item.defaultArrowPosition=display.defaultArrowPosition??item.defaultArrowPosition;if(display.description)item.description+=` 本轮采用：${display.description}`;if(display.ledProfile!=='classic'){item.gangwayDisplay='led';item.fidelity='线路图按已有资料 · LED按本轮用户参考 · 字库近似';}}
+  const nickname=TRAIN_NICKNAMES[item.id];
+  if(nickname){item.nicknames=nickname.names;item.nicknameStatus=nickname.status;item.nicknameSource=nickname.source;}
+  if (item.line !== '6') item.description+=' 电视使用用户指定共享模板，非该车型专用图版核实结论。';
+}
+export const getPreset = (id: string): TrainPreset => PRESETS.find(p => p.id === id) ?? PRESETS[1];
+export const getLine = (id: string): MetroLine => LINES.find(l => l.id === id) ?? LINES[0];
+export const TERMINAL_ARRIVAL_DEFAULTS = {
+  chinese:'终点站{station}到了。开{door}边门。请全体乘客下车。',
+  english:"We're now at the terminal station:{stationEn}.Doors will open on the {doorEn}."
+};
+export const TERMINAL_NEXT_DEFAULTS = {
+  chinese:'本次列车终点站{terminal}。下一站终点站{station}，开{door}边门。',
+  english:'Next stop is the terminal station:{stationEn}.Doors will open on the {doorEn}.'
+};
+export const DEFAULT_STATE: StudioState = { version: 1, presetId: '06C02', nextStation: '世纪大道', nextStationEn: 'Century Avenue', direction: '港城路', terminal: '港城路', doorSide: 'right', arrowPosition: 'right', arrowMode:'auto',arrowOnDuration:1.5,arrowOffDuration:1.5,duration: 20, speed: 500, fontScale: 1, gap: 4, sound: false, loop: true, customMessage: '', phase: 'next', volume: .8, terminalEn:'', stationLabel:'下一站',stationLabelEn:'Next station',terminalLabel:'终点站',terminalLabelEn:'Terminal Station',terminalArrivalMode:'auto',terminalArrivalZh:TERMINAL_ARRIVAL_DEFAULTS.chinese,terminalArrivalEn:TERMINAL_ARRIVAL_DEFAULTS.english,terminalNextZh:TERMINAL_NEXT_DEFAULTS.chinese,terminalNextEn:TERMINAL_NEXT_DEFAULTS.english,transferMode:'auto',transferLines:'',routeBranch:'',neighborMode:'auto',previousStation:'',previousStationEn:'',followingStation:'',followingStationEn:'',ringDirection:'outer',showTerminal:true,displayMode:'normal',backToBackEnabled:true,backToBackMessageZh:'',backToBackMessageEn:'' };
+
+export const isLegacyLine6 = (state: StudioState): boolean => state.presetId === '06C02' || state.presetId === '06C03';
+
+export function getRingDirection(state:StudioState):'内圈'|'外圈' {
+  return state.ringDirection ? state.ringDirection==='inner'?'内圈':'外圈' : state.direction.trim()==='内圈'?'内圈':'外圈';
+}
+
+export function shouldShowTerminal(state:StudioState):boolean {
+  return state.showTerminal ?? getPreset(state.presetId).line!=='4';
+}
+
+export function isTerminalStation(state:StudioState):boolean {
+  const selected=state.nextStation.trim();
+  if(!selected)return false;
+  const terminal=(state.terminal || state.direction).trim();
+  if(getPreset(state.presetId).line==='4')return shouldShowTerminal(state)&&selected===terminal;
+  const route=getRouteStations(state);
+  return selected===terminal || selected===route[0]?.zh || selected===route.at(-1)?.zh;
+}
+
+export function isTerminalAnnouncement(state:StudioState):boolean {
+  if(state.terminalArrivalMode==='off')return false;
+  return state.terminalArrivalMode==='on' || isTerminalStation(state);
+}
+
+export function isTerminalArrival(state:StudioState):boolean {
+  return state.phase==='arriving' && isTerminalAnnouncement(state);
+}
+
+export function getTransferLines(state:StudioState):string[] {
+  if(state.transferMode==='off')return [];
+  // Stay on the selected physical route: equal station names on other lines
+  // (for example 浦电路) do not establish an interchange.
+  const raw=state.transferMode==='custom'
+    ? (state.transferLines??'').split(/[,，、;；\s]+/)
+    : getRouteStations(state).filter(station=>station.zh===state.nextStation.trim()).flatMap(station=>station.transfers??[]);
+  const ownLine=getPreset(state.presetId).line;
+  return [...new Set(raw.filter(id=>/^\d+$/.test(id)).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0).map(String))]
+    .filter(id=>id!==ownLine).sort((a,b)=>Number(a)-Number(b));
+}
+
+function withTransferAnnouncement(parts:{chinese:string;english:string},state:StudioState):{chinese:string;english:string} {
+  if(state.phase!=='next')return parts;
+  const lines=getTransferLines(state);
+  if(!lines.length)return parts;
+  const chinese=`可换乘${lines.map(id=>`${id}号线`).join('，')}。`;
+  const englishLines=lines.map(id=>`Line ${id}`);
+  const english=`You can transfer to ${englishLines.length===1?englishLines[0]:`${englishLines.slice(0,-1).join(', ')} and ${englishLines.at(-1)}`}.`;
+  const beforeDoor=['14','15','18'].includes(getPreset(state.presetId).line);
+  const doorZh=`开${state.doorSide==='right'?'右':'左'}边门。`;
+  const doorEn=`Doors will open on the ${state.doorSide}.`;
+  const separator=parts.english.includes('.Doors will')?'':' ';
+  return {
+    chinese:!parts.chinese?'':beforeDoor&&parts.chinese.includes(doorZh)?parts.chinese.replace(doorZh,`${chinese}${doorZh}`):`${parts.chinese}${chinese}`,
+    english:!parts.english?'':beforeDoor&&parts.english.includes(doorEn)?parts.english.replace(doorEn,`${english}${separator}${doorEn}`):`${parts.english}${separator}${english}`
+  };
+}
+
+export function buildMessageParts(state: StudioState): {chinese:string;english:string} {
+  if (state.customMessage.trim()) return {chinese:state.customMessage,english:''};
+  const name = state.nextStation || '自定义车站';
+  const english = state.nextStationEn || 'Custom station';
+  if(isTerminalAnnouncement(state)){
+    const values:Record<string,string>={terminal:state.terminal||state.direction,station:name,stationEn:english,door:state.doorSide==='right'?'右':'左',doorEn:state.doorSide};
+    const substitute=(template:string)=>template.replace(/\{(terminal|station|stationEn|door|doorEn)\}/g,(_match,key:string)=>values[key]);
+    const chinese=state.phase==='next'?state.terminalNextZh??TERMINAL_NEXT_DEFAULTS.chinese:state.terminalArrivalZh??TERMINAL_ARRIVAL_DEFAULTS.chinese;
+    const englishTemplate=state.phase==='next'?state.terminalNextEn??TERMINAL_NEXT_DEFAULTS.english:state.terminalArrivalEn??TERMINAL_ARRIVAL_DEFAULTS.english;
+    return withTransferAnnouncement({chinese:substitute(chinese),english:substitute(englishTemplate)},state);
+  }
+  const terminal = shouldShowTerminal(state) ? `本次终点站${state.terminal || state.direction}。` : '';
+  const doorInstruction=`开${state.doorSide==='right'?'右':'左'}边门。`;
+  const englishNext=`Next station: ${english}. Doors will open on the ${state.doorSide}.`;
+  if (getPreset(state.presetId).line==='4') {
+    const circle=getRingDirection(state);
+    return withTransferAnnouncement({chinese:`${state.phase==='next'?`本次列车${circle}运行。`:''}${terminal}${state.phase==='arriving'?`${name}到了。`:`下一站：${name}。${doorInstruction}`}`,english:state.phase==='arriving'?`We're now at ${english}.`:englishNext},state);
+  }
+  if (isLegacyLine6(state)) {
+    return state.phase === 'arriving'
+      ? {chinese:`${name}到了。`,english:`We're now at ${english}.`}
+      : withTransferAnnouncement({chinese:`${shouldShowTerminal(state)?`本次列车终点站${state.terminal || state.direction}。`:''}下一站${name}。${doorInstruction}`,english:`Next station:${english}.Doors will open on the ${state.doorSide}.`},state);
+  }
+  if(state.presetId==='09A02')return state.phase==='arriving'?{chinese:`${name}到了。`,english:`We're now at ${english}.`}:withTransferAnnouncement({chinese:`${terminal}下一站${name}。${doorInstruction}`,english:englishNext},state);
+  const profile=getPreset(state.presetId).ledProfile;
+  const chineseDoor=state.phase==='next'||profile==='modern-single'||profile==='modern-dual'?doorInstruction:'';
+  return withTransferAnnouncement({chinese:`${terminal}下一站：${name}。${chineseDoor}`,english:englishNext},state);
+}
+
+export function buildMessage(state: StudioState): string {
+  const {chinese,english} = buildMessageParts(state);
+  return english ? `${chinese}${' '.repeat(state.gap)}${english}` : chinese;
+}
+
+export function getRouteStations(state:StudioState):Station[] {
+  const line = getLine(getPreset(state.presetId).line);
+  const directionMatches=line.branches?.filter(b=>[b.stations[0].zh,b.stations.at(-1)!.zh].includes(state.direction.trim()))??[];
+  const terminalMatches=line.branches?.filter(b=>[b.stations[0].zh,b.stations.at(-1)!.zh].includes(state.terminal.trim()))??[];
+  const branch=line.branches?.find(b=>b.id===state.routeBranch) ?? (directionMatches.length===1?directionMatches[0]:undefined) ?? (terminalMatches.length===1?terminalMatches[0]:undefined) ?? directionMatches[0] ?? line.branches?.[0];
+  const route=[...(branch?.stations ?? line.stations)];
+  if(line.id==='4' && route.length>1 && route[0].zh===route.at(-1)!.zh)route.pop();
+  return route;
+}
+
+function orderedRoute(state:StudioState):Station[] {
+  const route=getRouteStations(state),ring=getPreset(state.presetId).line==='4';
+  if(ring?getRingDirection(state)==='内圈':state.direction.trim()===route[0]?.zh)route.reverse();
+  return route;
+}
+
+export function getAdjacentStations(state:StudioState):{previous:Station|null;following:Station|null} {
+  const route=orderedRoute(state),index=route.findIndex(s=>s.zh===state.nextStation.trim());
+  if(index<0)return {previous:null,following:null};
+  if(getPreset(state.presetId).line==='4')return {previous:route[(index-1+route.length)%route.length],following:route[(index+1)%route.length]};
+  return {previous:route[index-1]??null,following:route[index+1]??null};
+}
+
+export function getVisibleStations(state: StudioState): Station[] {
+  const route=orderedRoute(state),index=route.findIndex(s=>s.zh===state.nextStation.trim());
+  if(state.neighborMode==='custom'||index<0)return [
+    {zh:state.previousStation || '上一站',en:state.previousStationEn || 'Previous station'},
+    {zh:state.nextStation || '自定义车站',en:state.nextStationEn || 'Custom station'},
+    {zh:state.followingStation || '下一站',en:state.followingStationEn || 'Following station'}
+  ];
+  route[index]={...route[index],zh:state.nextStation,en:state.nextStationEn||'Custom station'};
+  if(getPreset(state.presetId).line==='4')return Array.from({length:Math.min(7,route.length)},(_,i)=>route[(index-2+i+route.length)%route.length]);
+  const start = Math.max(0, Math.min(index - 2, route.length - 7));
+  return route.slice(start, start + 7);
+}
+
+export function selectPreset(state: StudioState, presetId: string): StudioState {
+  const next = getPreset(presetId);
+  if (getPreset(state.presetId).line === next.line) return { ...state, presetId: next.id, arrowPosition:next.id === state.presetId ? state.arrowPosition : next.defaultArrowPosition ?? 'right' };
+  const line = getLine(next.line);
+  const station = line.stations[Math.floor(line.stations.length / 2)];
+  const terminal = next.line==='4'?'宜山路':line.stations.at(-1)!.zh;
+  return { ...state, presetId: next.id, nextStation: station.zh, nextStationEn: station.en, direction: next.line === '4' ? '外圈' : terminal, terminal, terminalEn:'', customMessage: '',arrowPosition:next.defaultArrowPosition ?? 'right',routeBranch:line.branches?.[0]?.id??'',neighborMode:'auto',previousStation:'',previousStationEn:'',followingStation:'',followingStationEn:'',ringDirection:'outer',showTerminal:next.line!=='4' };
+}
+
+export function displayState(state: StudioState): StudioState {
+  // Resolve before adding display placeholders, so a blank input cannot become a terminal match only in rendered frames.
+  return { ...state, terminalArrivalMode:isTerminalAnnouncement(state)?'on':'off', nextStation: state.nextStation || '自定义车站', nextStationEn: state.nextStationEn || 'Custom station', terminal: state.terminal || state.direction };
+}
+
+export function getTerminalEnglish(state:StudioState):string {
+  if (state.terminalEn !== undefined && state.terminalEn !== '') return state.terminalEn;
+  const name = state.terminal || state.direction;
+  const line=getLine(getPreset(state.presetId).line);
+  const match = (line.branches?.flatMap(b=>b.stations)??line.stations).find(s=>s.zh === name.trim());
+  return match ? `${name.match(/^\s*/)?.[0] ?? ''}${match.en}${name.match(/\s*$/)?.[0] ?? ''}` : name;
+}
+
+export function parseProject(json: string): StudioState {
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { throw new Error('项目文件不是有效的 JSON。'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('项目格式不正确。');
+  const s = value as Record<string, unknown>;
+  if (s.version !== 1 || !PRESETS.some(p => p.id === s.presetId)) throw new Error('项目版本或车型不受支持。');
+  for (const [key, max] of [['nextStation',100],['nextStationEn',160],['direction',100],['terminal',100],['customMessage',2000]] as const) {
+    if (typeof s[key] !== 'string' || (s[key] as string).length > max) throw new Error(`项目的 ${key} 文字无效或过长。`);
+  }
+  for (const [key, min, max] of [['duration',3,120],['speed',1,800],['fontScale',.6,1.6],['gap',0,20],['volume',0,1]] as const) {
+    if (typeof s[key] !== 'number' || !Number.isFinite(s[key]) || (s[key] as number) < min || (s[key] as number) > max) throw new Error(`项目的 ${key} 数值超出范围。`);
+  }
+  if (!Number.isInteger(s.gap) || typeof s.sound !== 'boolean' || typeof s.loop !== 'boolean' || !['left','right'].includes(s.doorSide as string) || !['left','right','both','hidden'].includes(s.arrowPosition as string) || !['next','arriving'].includes(s.phase as string)) throw new Error('项目的播放或开门设置无效。');
+  for (const key of ['terminalEn','stationLabel','stationLabelEn','terminalLabel','terminalLabelEn','previousStation','previousStationEn','followingStation','followingStationEn','routeBranch'] as const) {
+    if (s[key] !== undefined && (typeof s[key] !== 'string' || (s[key] as string).length > 160)) throw new Error(`项目的 ${key} 文字无效或过长。`);
+  }
+  for(const key of ['backToBackMessageZh','backToBackMessageEn','terminalArrivalZh','terminalArrivalEn','terminalNextZh','terminalNextEn'])if(s[key]!==undefined&&(typeof s[key]!=='string'||(s[key] as string).length>2000))throw new Error(`项目的 ${key} 文字无效或过长。`);
+  if(s.transferLines!==undefined&&(typeof s.transferLines!=='string'||s.transferLines.length>160))throw new Error('项目的 transferLines 文字无效或过长。');
+  for(const key of ['arrowOnDuration','arrowOffDuration'])if(s[key]!==undefined&&(typeof s[key]!=='number'||!Number.isFinite(s[key])||s[key]<.1||s[key]>30))throw new Error(`项目的 ${key} 数值超出范围。`);
+  for(const key of ['showTerminal','backToBackEnabled'])if(s[key]!==undefined&&typeof s[key]!=='boolean')throw new Error(`项目的 ${key} 设置无效。`);
+  for(const [key,allowed] of [['neighborMode',['auto','custom']],['ringDirection',['inner','outer']],['displayMode',['normal','zh-static-en-scroll','bilingual-static','bilingual-scroll']],['terminalArrivalMode',['auto','on','off']],['transferMode',['auto','custom','off']],['arrowMode',['auto','steady','blink','off']]] as const)if(s[key]!==undefined&&!allowed.includes(s[key] as never))throw new Error(`项目的 ${key} 设置无效。`);
+  const read=Object.fromEntries(Object.entries(DEFAULT_STATE).map(([key,fallback]) => [key,s[key] === undefined ? fallback : s[key]])) as unknown as StudioState;
+  if(s.ringDirection===undefined)read.ringDirection=read.direction.trim()==='内圈'?'inner':'outer';
+  if(s.showTerminal===undefined)read.showTerminal=getPreset(read.presetId).line!=='4';
+  if(read.terminalArrivalEn===TERMINAL_ARRIVAL_DEFAULTS.english.slice(0,-1))read.terminalArrivalEn=TERMINAL_ARRIVAL_DEFAULTS.english;
+  return read;
+}
