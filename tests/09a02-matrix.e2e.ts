@@ -1,3 +1,4 @@
+/** 验证 09A02 双行点阵尺寸、字形、箭头和到站滚动。 */
 import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 
@@ -107,7 +108,7 @@ test('09A02 keeps each language movement rule in all four display modes', async 
   }
 });
 
-test('generic LCD headings use next-station wording in both phases', async ({ page }) => {
+test('generic LCD headings distinguish next and arrival phases', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -118,11 +119,11 @@ test('generic LCD headings use next-station wording in both phases', async ({ pa
     const frames = [];
     for (const presetId of ['14A01', '16A01']) for (const phase of ['next', 'arriving'] as const) {
       texts = []; renderScreen(canvas, { ...DEFAULT_STATE, presetId, phase }, 0, 'overdoor');
-      frames.push({ presetId, phase, next: texts.some(t => t.includes('下一站')), arrival: texts.some(t => /即将到达|ARRIVING AT/.test(t)) });
+      frames.push({ presetId, phase, next: texts.some(t => t==='下一站  Next station'||t===`下一站：${DEFAULT_STATE.nextStation}`), arrival: texts.some(t => t==='到站  Now at'||t===`到站：${DEFAULT_STATE.nextStation}`) });
     }
     return frames;
   });
-  for (const frame of result) { expect(frame.next).toBe(true); expect(frame.arrival).toBe(false); }
+  for (const frame of result) { expect(frame.next).toBe(frame.phase==='next'); expect(frame.arrival).toBe(frame.phase==='arriving'); }
 });
 
 test('09A02 scrolls the complete terminal sentence in normal mode without squeezing its glyphs', async ({page})=>{

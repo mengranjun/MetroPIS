@@ -1,3 +1,4 @@
+/** 验证环线、折叠线路图、邻站卡和连续灯带等车型版式。 */
 import {test,expect} from '@playwright/test';
 import {mkdir,writeFile} from 'node:fs/promises';
 
@@ -83,16 +84,16 @@ test('01A06 uses five local stops, a door graphic and separate transfer/arrival 
   await mkdir('output',{recursive:true});await writeFile('output/profile-01A06-local.png',Buffer.from(result.image.split(',')[1],'base64'));
 });
 
-test('16A01 uses 下一站 for its station heading in the arrival playback phase',async({page})=>{
+test('16A01 uses 到站 for its station heading in the arrival playback phase',async({page})=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');
     const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')!;const text:string[]=[];const draw=ctx.fillText.bind(ctx);
     ctx.fillText=((value:string,...args:any[])=>{text.push(value);(draw as any)(value,...args);}) as typeof ctx.fillText;
     renderScreen(canvas,{...DEFAULT_STATE,presetId:'16A01',phase:'arriving',nextStation:'周浦东',nextStationEn:'Zhoupu East'},0,'overdoor');
-    return {arrival:text.some(t=>t.includes('即将到达')),next:text.some(t=>t.includes('下一站'))};
+    return {arrival:text.some(t=>t.includes('到站')),next:text.some(t=>t.includes('下一站'))};
   });
-  expect(result.arrival).toBe(false);expect(result.next).toBe(true);
+  expect(result.arrival).toBe(true);expect(result.next).toBe(false);
 });
 
 test('padded custom station names keep the active marker in local and generic LCD profiles',async({page})=>{

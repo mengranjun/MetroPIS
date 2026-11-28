@@ -1,3 +1,4 @@
+/** 根据像素抽样和断言复核连接处屏与电视的实拍修正。 */
 import { chromium } from '@playwright/test';
 import assert from 'node:assert/strict';
 const browser=await chromium.launch({channel:'chrome',headless:true});

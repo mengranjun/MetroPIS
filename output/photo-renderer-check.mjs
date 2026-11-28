@@ -1,3 +1,4 @@
+/** 生成实拍修正阶段的连接处屏和电视对照截图。 */
 import { chromium } from '@playwright/test';
 const browser = await chromium.launch({channel:'chrome',headless:true});
 const page = await browser.newPage({viewport:{width:1460,height:1050}});

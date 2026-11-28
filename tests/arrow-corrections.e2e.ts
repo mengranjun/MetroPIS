@@ -1,3 +1,4 @@
+/** 检查箭头方向、留位、灯阵连续性及 MP4 中的显示。 */
 import {test,expect} from '@playwright/test';
 import {mkdir,writeFile} from 'node:fs/promises';
 
@@ -73,6 +74,8 @@ test('06C02, 06C03 and 09A02 arrows stay independent of the door side in every p
   await page.goto('/');
   const same=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const canvas=document.createElement('canvas');
+    // Keep Chrome on the same Canvas backend throughout the repeated image comparisons.
+    canvas.getContext('2d',{willReadFrequently:true});
     return ['06C02','06C03','09A02'].every(presetId=>['left','right','both'].every(arrowPosition=>{const captures:string[]=[];for(const doorSide of ['left','right']){renderScreen(canvas,{...DEFAULT_STATE,presetId,arrowPosition,doorSide,phase:'arriving',customMessage:'X',displayMode:'bilingual-static'},0,'gangway');captures.push(canvas.toDataURL());}return captures[0]===captures[1];}));
   });expect(same).toBe(true);
 });
@@ -98,5 +101,6 @@ test('09A02 horizontal arrow stays fixed with door changes and its MP4 keeps the
   const images:string[]=[];for(const side of ['左侧开门','右侧开门']){await page.getByText(side,{exact:true}).click();images.push(await page.locator('canvas').nth(1).evaluate((c:HTMLCanvasElement)=>c.toDataURL()));}
   expect(images[0]).toBe(images[1]);await page.getByText('左侧开门',{exact:true}).click();
   await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await mkdir('output',{recursive:true});await(await download).saveAs('output/pis-09a02-arrow.mp4');
 });

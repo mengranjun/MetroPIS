@@ -1,4 +1,5 @@
 @echo off
+rem Check Node.js, install missing dependencies, and open the local PIS studio.
 setlocal
 cd /d "%~dp0"
 where node >nul 2>nul

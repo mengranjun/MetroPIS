@@ -1,3 +1,4 @@
+/** 校验电视视频的加载、静音回放、取消和释放过程。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVideoSource, PLACEHOLDER_VIDEO_URL } from '../src/video';
 

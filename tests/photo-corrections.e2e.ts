@@ -1,3 +1,4 @@
+/** 对照 06C02／06C03 的 LED 和电视显示，检查播放和导出。 */
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -73,6 +74,7 @@ test('TV has a moving placeholder, supports replacement, and exports actual vide
   await page.getByLabel('动画时长',{exact:true}).fill('3');
   await page.getByRole('button',{name:'放大电视屏幕'}).click();
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download = page.waitForEvent('download');
   await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   await mkdir('output',{recursive:true});

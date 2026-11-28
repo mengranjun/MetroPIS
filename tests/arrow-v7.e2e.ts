@@ -1,3 +1,4 @@
+/** 检查水平箭头的箭杆形状及朝向屏幕边缘的规则。 */
 import {test,expect} from '@playwright/test';
 test('horizontal indicators use an extended shaft and point to their own screen edge',async({page})=>{
  await page.goto('/');const result=await page.evaluate(async()=>{const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const c=document.createElement('canvas'),ctx=c.getContext('2d')!;const all=[];

@@ -1,3 +1,4 @@
+/** 验证终点站双语模板编辑、09A02 预览和真实 MP4。 */
 import {test,expect} from '@playwright/test';
 import {mkdir,readFile} from 'node:fs/promises';
 
@@ -38,6 +39,7 @@ test('09A02 terminal arrival renders the measured screen and exports a real MP4'
   const canvas=page.locator('.focus-modal canvas');await expect(canvas).toHaveAttribute('height','216');
   await mkdir('output',{recursive:true});await canvas.screenshot({path:'output/09a02-terminal-arrival.png'});
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   await(await download).saveAs('output/09a02-terminal-arrival.mp4');
 });

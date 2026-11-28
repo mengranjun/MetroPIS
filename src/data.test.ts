@@ -1,5 +1,76 @@
+/** 验证报站句式、跨车型屏幕样式和项目 JSON 兼容性。 */
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_STATE, buildMessage, buildMessageParts, displayState, getLine, getTerminalEnglish, getVisibleStations, parseProject, selectPreset } from './data';
+import { DEFAULT_STATE, LINES, PRESETS, buildMessage, buildMessageParts, displayState, followsRouteTerminal, getDisplayPreset, getLine, getTerminalEnglish, getVisibleStations, parseProject, selectDisplayPreset, selectPreset, selectRouteDirection } from './data';
+
+describe('destination follows the operating direction', () => {
+  test('synchronizes both directions on every non-ring route and its branches', () => {
+    for (const line of LINES.filter(line => line.id !== '4')) {
+      const state = selectPreset(DEFAULT_STATE, PRESETS.find(model => model.line === line.id)!.id);
+      for (const route of line.branches ?? [{id:'',stations:line.stations}]) {
+        const initial = {...state, routeBranch:route.id};
+        for (const endpoint of [route.stations[0], route.stations.at(-1)!]) {
+          const directed = selectRouteDirection(initial, endpoint.zh);
+          expect(directed.terminal, line.name).toBe(endpoint.zh);
+          expect(getTerminalEnglish(directed), line.name).toBe(endpoint.en);
+        }
+      }
+    }
+  });
+
+  test('migrates a legacy default destination while preserving a separately edited name and the ring direction', () => {
+    const line3 = selectPreset(DEFAULT_STATE, '03A02');
+    const old = {...line3, terminalFollowsDirection:undefined, direction:'上海南站'};
+    expect(parseProject(JSON.stringify(old)).terminal).toBe('上海南站');
+    const manual = {...old, terminal:'上海火车站', terminalEn:'Shanghai Railway Station'};
+    expect(followsRouteTerminal(manual)).toBe(false);
+    expect(selectRouteDirection(parseProject(JSON.stringify(manual)), '江杨北路').terminal).toBe('上海火车站');
+    const ring = selectRouteDirection(selectPreset(DEFAULT_STATE,'04A01'),'内圈');
+    expect(ring).toMatchObject({ringDirection:'inner',terminal:'宜山路'});
+  });
+});
+
+describe('custom legacy announcement settings', () => {
+  test('persists independent gaps and per-stage durations, and accepts old projects', () => {
+    const options = {legacyTerminalGap:0, legacyNextGap:4, legacyStageSeconds:{terminal:1.2, next:3, english:12}};
+    expect(parseProject(JSON.stringify({...DEFAULT_STATE,...options}))).toMatchObject(options);
+    expect(parseProject(JSON.stringify(DEFAULT_STATE)).legacyStageSeconds).toBeUndefined();
+  });
+
+  test.each([
+    {legacyTerminalGap:-1}, {legacyNextGap:2.5}, {legacyNextGap:21}, {legacyStageSeconds:[]},
+    {legacyStageSeconds:{next:0}}, {legacyStageSeconds:{english:121}}, {legacyStageSeconds:{transfer:'2'}},
+    {legacyStageSeconds:{unknown:1}},
+  ])('rejects invalid legacy settings %j', patch => {
+    expect(() => parseProject(JSON.stringify({...DEFAULT_STATE,...patch}))).toThrow('老老八');
+  });
+});
+
+describe('PIS display style', () => {
+  test('borrowing a display preserves the operating route and both announcement phases', () => {
+    const trip = selectPreset(DEFAULT_STATE, '18A02');
+    for (const phase of ['next', 'arriving'] as const) {
+      const original = { ...trip, phase, nextStation:'民生路', nextStationEn:'Minsheng Road' };
+      const styled = selectDisplayPreset(original, '06C02');
+      expect(getDisplayPreset(styled).id).toBe('06C02');
+      expect(buildMessageParts(styled)).toEqual(buildMessageParts(original));
+      expect(getVisibleStations(styled)).toEqual(getVisibleStations(original));
+      expect(selectDisplayPreset(styled)).toEqual(original);
+    }
+  });
+
+  test('preserves a selected style across train changes and JSON, and follows the train when reset', () => {
+    const selected = selectDisplayPreset(DEFAULT_STATE, '09A02');
+    expect(selected.arrowPosition).toBe('left');
+    const changed = selectPreset({...selected, arrowPosition:'none', ledTextColor:'#46ace8'}, '18A02');
+    expect(parseProject(JSON.stringify(changed))).toEqual(changed);
+    expect(getDisplayPreset(changed).id).toBe('09A02');
+    const reset = selectDisplayPreset(changed);
+    expect(getDisplayPreset(reset).id).toBe('18A02');
+    expect(reset).toMatchObject({arrowPosition:'none', ledTextColor:'#46ace8'});
+    expect(getDisplayPreset(parseProject(JSON.stringify(reset))).id).toBe('18A02');
+    expect(() => parseProject(JSON.stringify({...changed, displayPresetId:'missing'}))).toThrow('屏幕样式');
+  });
+});
 
 describe('station announcements', () => {
   test('uses the photographed 06C02 next-station announcement template', () => {
@@ -54,10 +125,31 @@ describe('project input boundary', () => {
 });
 
 describe('current user controls', () => {
-  test('speed defaults to 500 and accepts both limits of 1–800', () => {
-    expect(DEFAULT_STATE.speed).toBe(500);
+  test('all three speeds default to 354 and accept the limits of 1–800', () => {
+    expect(DEFAULT_STATE).toMatchObject({speed:354,tvSpeed:354,backToBackSpeed:354});
     for (const speed of [1,500,800]) expect(parseProject(JSON.stringify({...DEFAULT_STATE,speed})).speed).toBe(speed);
     for (const speed of [0,801]) expect(()=>parseProject(JSON.stringify({...DEFAULT_STATE,speed}))).toThrow();
+  });
+  test('older projects keep their shared speed on all displays', () => {
+    const old = {...DEFAULT_STATE, speed: 612, tvSpeed: undefined, backToBackSpeed: undefined};
+    expect(parseProject(JSON.stringify(old))).toMatchObject({speed:612,tvSpeed:612,backToBackSpeed:612});
+  });
+  test('a project restores independent speeds, widths, and custom arrow properties', () => {
+    const display = {
+      speed:375,tvSpeed:90,backToBackSpeed:165,scrollStart:'blank',
+      gangwayWidth:1800,backToBackWidth:900,arrowPosition:'none',arrowColor:'#3bd95a',ledTextColor:'#a132cb',
+      arrowShaftLength:11,arrowShaftThickness:5,arrowHeadLength:7,arrowHeadWidth:14,
+    };
+    expect(parseProject(JSON.stringify({...DEFAULT_STATE,...display}))).toMatchObject(display);
+    expect(parseProject(JSON.stringify({...DEFAULT_STATE,arrowColor:''})).arrowColor).toBeUndefined();
+    expect(parseProject(JSON.stringify({...DEFAULT_STATE,ledTextColor:''})).ledTextColor).toBeUndefined();
+  });
+  test.each([
+    {tvSpeed:801},{backToBackSpeed:0},{scrollStart:'later'},{gangwayWidth:719},
+    {backToBackWidth:641},{arrowColor:'green'},{arrowShaftLength:21},{arrowHeadWidth:0},
+    {arrowShaftThickness:2.5},{arrowHeadLength:13},{ledTextColor:'white'},
+  ])('rejects settings that cannot be rendered or exported safely: %j', patch => {
+    expect(() => parseProject(JSON.stringify({...DEFAULT_STATE,...patch}))).toThrow();
   });
   test('station and terminal padding survives rendering, messages and JSON', () => {
     const state={...DEFAULT_STATE,nextStation:'  世纪大道',nextStationEn:'  Century Avenue',terminal:' 港城路 ',terminalEn:'  Gangcheng Road'};

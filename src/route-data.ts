@@ -1,3 +1,4 @@
+/** 维护运营站序、支线走向及站点换乘关系。 */
 import type { MetroBranch, Station } from './model';
 
 /**

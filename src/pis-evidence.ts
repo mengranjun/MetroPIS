@@ -1,3 +1,4 @@
+/** 记录逐车型的 PIS 实拍证据和复刻范围。 */
 import type {TrainPreset} from './model';
 
 /** Original-image checks apply to the photographed configuration, not every retrofit. */

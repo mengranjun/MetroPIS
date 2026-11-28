@@ -1,3 +1,4 @@
+/** 覆盖显示控制及换乘设置保存、终点站模板和 09A03 导出。 */
 import {test,expect} from '@playwright/test';
 import {mkdir,readFile} from 'node:fs/promises';
 
@@ -44,6 +45,7 @@ test('09A03 photo layout exports as a real dual-row video',async({page})=>{
   const canvas=page.locator('.focus-modal canvas');await expect(canvas).toHaveAttribute('height','240');
   await mkdir('output',{recursive:true});await canvas.screenshot({path:'output/09a03-v6-preview.png'});
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const event=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   await(await event).saveAs('output/09a03-v6.mp4');
 });

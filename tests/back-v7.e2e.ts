@@ -1,3 +1,4 @@
+/** 逐车型验证背靠背屏中英文本的滚动对齐。 */
 import {test,expect} from '@playwright/test';
 
 test('all models keep scrolling back-to-back text origins aligned across repeats',async({page})=>{

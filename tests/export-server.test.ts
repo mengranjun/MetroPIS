@@ -1,3 +1,4 @@
+/** 校验服务器的上传校验、转码、超时、并发和资源清理。 */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -109,6 +110,22 @@ describe('local export service', () => {
     await vi.waitFor(async () => expect(await readdir(temporary)).toEqual([]));
   });
 
+  it('rejects unsupported or duplicate export parameters before allocating temporary files', async () => {
+    const { url, temporary } = await serve();
+    for (const [query, field] of [
+      ['fps=0', '帧率'], ['fps=121', '帧率'], ['fps=59.94', '帧率'], ['fps=60&fps=30', '帧率'],
+      ['bitrate=499999', '视频码率'], ['bitrate=80000001', '视频码率'], ['bitrate=-preset', '视频码率'],
+      ['duration=0', '时长'], ['duration=1200.001', '时长'], ['duration=NaN', '时长'],
+    ]) {
+      const response = await fetch(`${url}/api/export?${query}`, {
+        method: 'POST', headers: { 'Content-Type': 'video/webm' }, body: 'not an input',
+      });
+      expect(response.status, query).toBe(400);
+      expect((await response.json()).error, query).toContain(field);
+    }
+    expect(await readdir(temporary)).toEqual([]);
+  });
+
   it('bounds concurrent uploads and releases a cancelled upload', async () => {
     const { url, temporary } = await serve({ maxConcurrent: 1 });
     const held = request(`${url}/api/export`, { method: 'POST', headers: { 'Content-Type': 'video/webm' } });
@@ -163,10 +180,57 @@ describe('local export service', () => {
     const audio = metadata.streams.find((stream: any) => stream.codec_type === 'audio');
     expect(video.codec_name).toBe('h264');
     expect(video.pix_fmt).toBe('yuv420p');
+    expect(video.avg_frame_rate).toBe('30/1');
     expect(audio.codec_name).toBe('aac');
     expect(Number(metadata.format.duration)).toBeGreaterThanOrEqual(0.45);
     expect(Number(metadata.format.duration)).toBeLessThan(1);
     await vi.waitFor(async () => expect(await readdir(temporary)).toEqual([]));
+  }, 20000);
+
+  it.skipIf(!hasFfmpeg)('applies 60 FPS and a fractional duration, with a target video bitrate', async () => {
+    const { url, temporary } = await serve();
+    const noiseInput = join(fixtureRoot, 'bitrate-input.webm');
+    const generate = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=60:duration=1.2,noise=alls=25:allf=t+u',
+      '-c:v', 'libvpx', '-b:v', '8000k', '-deadline', 'realtime', '-cpu-used', '8', noiseInput], { windowsHide: true });
+    expect(generate.status, generate.stderr.toString()).toBe(0);
+    const recording = await readFile(noiseInput);
+    const measuredRates: number[] = [];
+    for (const bitrate of [500_000, 2_000_000]) {
+      const response = await fetch(`${url}/api/export?fps=60&bitrate=${bitrate}&duration=0.750`, {
+        method: 'POST', headers: { 'Content-Type': 'video/webm' }, body: recording,
+      });
+      expect(response.status).toBe(200);
+      const output = join(fixtureRoot, `quality-${bitrate}.mp4`);
+      await writeFile(output, Buffer.from(await response.arrayBuffer()));
+      const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-of', 'json', output], { windowsHide: true });
+      expect(probe.status, probe.stderr.toString()).toBe(0);
+      const [video] = JSON.parse(probe.stdout.toString()).streams;
+      expect(video.codec_name).toBe('h264');
+      expect(video.avg_frame_rate).toBe('60/1');
+      expect(Number(video.nb_frames)).toBe(45);
+      expect(Number(video.duration)).toBeCloseTo(.75, 2);
+      measuredRates.push(Number(video.bit_rate));
+    }
+    expect(measuredRates[1]).toBeGreaterThan(measuredRates[0] * 1.4);
+    await vi.waitFor(async () => expect(await readdir(temporary)).toEqual([]));
+  }, 20000);
+
+  it.skipIf(!hasFfmpeg)('recovers the final capture frames within one tenth of a second', async () => {
+    const { url } = await serve();
+    const response = await fetch(`${url}/api/export?fps=60&duration=0.550`, {
+      method: 'POST', headers: { 'Content-Type': 'video/webm' }, body: fixture,
+    });
+    expect(response.status).toBe(200);
+    const output = join(fixtureRoot, 'padded-output.mp4');
+    await writeFile(output, Buffer.from(await response.arrayBuffer()));
+    const probe = spawnSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', output], { windowsHide: true });
+    expect(probe.status, probe.stderr.toString()).toBe(0);
+    const { streams } = JSON.parse(probe.stdout.toString());
+    expect(streams.find((stream: any) => stream.codec_type === 'audio').codec_name).toBe('aac');
+    const video = streams.find((stream: any) => stream.codec_type === 'video');
+    expect(Number(video.nb_frames)).toBe(33);
+    expect(Number(video.duration)).toBeCloseTo(.55, 2);
   }, 20000);
 
   it.skipIf(!hasFfmpeg)('returns a useful error for malformed WebM and clears its files', async () => {

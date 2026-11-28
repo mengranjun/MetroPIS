@@ -1,3 +1,4 @@
+/** 验证各车型的双语动画、箭头模式、琥珀色玻璃和字形清晰度。 */
 import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 

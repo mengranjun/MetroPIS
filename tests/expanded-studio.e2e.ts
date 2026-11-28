@@ -1,3 +1,4 @@
+/** 验证支线选择、邻站编辑、环线设置、单屏预览和导出。 */
 import {test,expect} from '@playwright/test';
 import {mkdir,readFile} from 'node:fs/promises';
 
@@ -42,6 +43,7 @@ test('all-mode selector, fourth-screen focus and actual MP4 export work together
   await page.getByRole('button',{name:'放大背靠背屏幕',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'单屏放大',exact:true})).toContainText('背靠背');
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   await mkdir('output',{recursive:true});await(await download).saveAs('output/pis-back-to-back.mp4');
   await page.getByLabel('LED显示模式',{exact:true}).selectOption('bilingual-static');

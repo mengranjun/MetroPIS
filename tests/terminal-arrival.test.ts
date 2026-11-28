@@ -1,3 +1,4 @@
+/** 校验终点判断、下一站和到站措辞、占位符及项目兼容。 */
 import {describe,expect,test} from 'vitest';
 import {DEFAULT_STATE,PRESETS,buildMessageParts,displayState,isTerminalAnnouncement,isTerminalArrival,isTerminalStation,parseProject,TERMINAL_ARRIVAL_DEFAULTS} from '../src/data';
 import type {StudioState} from '../src/model';
@@ -12,11 +13,16 @@ describe('generated next-station wording',()=>{
       expect(parts.english,preset.id).not.toMatch(/Next stop/i);
     }
   });
-  test('generic models keep 下一站/Next station in both playback phases',()=>{
+  test('generic models distinguish next station from actual arrival',()=>{
     for(const presetId of ['01A05','02A05','03A02','07A01','18A01'])for(const phase of ['next','arriving'] as const){
       const parts=buildMessageParts({...DEFAULT_STATE,presetId,phase});
-      expect(parts.chinese).toContain('下一站');expect(parts.chinese).not.toContain('即将到达');
-      expect(parts.english).toContain('Next station:');expect(parts.english).not.toContain('arriving at');
+      if(phase==='next'){
+        expect(parts.chinese).toContain('下一站');
+        expect(parts.english).toContain('Next station:');
+      }else{
+        expect(parts.chinese).toContain('世纪大道到了。');expect(parts.chinese).not.toContain('下一站');
+        expect(parts.english).toContain("We're now at Century Avenue.");expect(parts.english).not.toContain('Next station:');
+      }
     }
   });
 });

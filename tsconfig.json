@@ -1,4 +1,5 @@
 {
+  // 定义 TypeScript 的严格检查、模块解析和编译范围。
   "compilerOptions": {
     "target": "ES2022", "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx",

@@ -1,3 +1,4 @@
+/** 保存车型别称、原始来源和核验状态。 */
 /**
  * Researched 2026-11-14; see docs/nickname-verification-2026-11-14.md.
  * These are informal names, never official vehicle model designations.

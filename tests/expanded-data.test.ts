@@ -1,3 +1,4 @@
+/** 校验可编辑相邻站、环线方向、支线和车型专用报站。 */
 import {describe,expect,test} from 'vitest';
 import {DEFAULT_STATE,buildMessageParts,getAdjacentStations,getRouteStations,getVisibleStations,getTerminalEnglish,parseProject,selectPreset,shouldShowTerminal} from '../src/data';
 
@@ -32,9 +33,9 @@ describe('editable neighbours and ring service',()=>{
       expect(next.english).not.toMatch(/circle|running/i);
     }
   });
-  test('a ring arrival keeps an explicitly enabled terminal without circulation text',()=>{
+  test('a ring arrival omits the destination prefix even when its terminal card is enabled',()=>{
     const parts=buildMessageParts({...DEFAULT_STATE,presetId:'04A02',phase:'arriving',ringDirection:'inner',showTerminal:true,terminal:' 自定终点 ',nextStation:'杨树浦路'});
-    expect(parts.chinese).toContain('终点站 自定终点 ');expect(parts.chinese).not.toMatch(/内圈|外圈|运行/);expect(parts.english).not.toMatch(/circle|running/i);
+    expect(parts.chinese).toBe('杨树浦路到了。');expect(parts.chinese).not.toMatch(/终点站|内圈|外圈|运行/);expect(parts.english).not.toMatch(/circle|running/i);
   });
   test('hidden terminals leave ordinary automatic announcements too',()=>{
     const parts=buildMessageParts({...DEFAULT_STATE,showTerminal:false,terminal:'绝不能泄露'});

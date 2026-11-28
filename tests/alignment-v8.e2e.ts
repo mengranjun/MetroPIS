@@ -1,3 +1,4 @@
+/** 检查 09A02 中英起点对齐与 09A03／09A04 的英文偏移。 */
 import {test,expect} from '@playwright/test';
 
 test('09A02 bilingual scrolling keeps a shared origin and cycle across long unequal texts',async({page})=>{

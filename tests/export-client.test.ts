@@ -1,10 +1,15 @@
+/** 校验浏览器录制、音源、上传、失败清理和取消的生命周期。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StudioState } from '../src/model';
 import { DEFAULT_STATE } from '../src/data';
 
 const render = vi.hoisted(() => vi.fn());
 const loadVideo = vi.hoisted(() => vi.fn());
-vi.mock('../src/renderer', () => ({ renderScreen: render, getScreenSize: () => ({ width: 640, height: 360 }) }));
+const visualDuration = vi.hoisted(() => vi.fn(() => 0));
+vi.mock('../src/renderer', () => ({
+  renderScreen: render, getScreenSize: () => ({ width: 640, height: 360 }),
+  getAdaptiveVisualDuration: visualDuration,
+}));
 vi.mock('../src/video', () => ({ createVideoSource: loadVideo }));
 import { exportVideo } from '../src/export';
 
@@ -35,6 +40,7 @@ class FakeRecorder extends EventTarget {
 beforeEach(() => {
   vi.useFakeTimers();
   render.mockClear();
+  visualDuration.mockReset().mockReturnValue(0);
   video = { currentTime: 5, play: vi.fn(() => Promise.resolve()), captureStream: vi.fn() };
   disposeVideo = vi.fn();
   loadVideo.mockReset().mockResolvedValue({ element: video, dispose: disposeVideo });
@@ -94,6 +100,19 @@ describe('browser export lifecycle', () => {
     expect(render.mock.calls.every((call) => call[4]?.video === video)).toBe(true);
     expect(disposeVideo).toHaveBeenCalledOnce();
     expect(video.captureStream).not.toHaveBeenCalled();
+  });
+
+  it('records one pass at the selected frame rate and sends the bitrate and rounded duration to FFmpeg', async () => {
+    visualDuration.mockReturnValue(1.11);
+    const exporting = exportVideo({
+      state: {...state, duration:30, loop:true}, scope:'gangway',
+      settings:{durationMode:'adaptive', fps:60, bitrateMbps:24}, onProgress() {},
+    });
+    await vi.advanceTimersByTimeAsync(1200);
+    await exporting;
+    expect(canvas.captureStream).toHaveBeenCalledWith(60);
+    expect(render.mock.calls.every(call => call[4]?.singlePass === true)).toBe(true);
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/export?fps=60&bitrate=24000000&duration=1.116667');
   });
 
   it.each(['overdoor', 'gangway'] as const)('does not load any video for the %s screen', async (scope) => {

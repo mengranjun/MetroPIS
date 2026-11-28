@@ -1,3 +1,4 @@
+/** 核对 09A02 和 09A03／09A04 左右箭头的点阵形状。 */
 import {test,expect} from '@playwright/test';
 
 test('09A02 and 09A03/04 use their requested arrow matrices on either side',async({page})=>{

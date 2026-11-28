@@ -1,3 +1,4 @@
+// 测试双行滚动的等速对齐、英文起点和共同暂停。
 import {describe, expect, it} from 'vitest';
 import {alignedBackMarquees} from '../src/back-alignment';
 import {marqueePlacements} from '../src/marquee';
@@ -44,5 +45,22 @@ describe('back-to-back bilingual scrolling',()=>{
     expect(marqueePlacements(en,10,90)).toEqual([]);
     const [invalid]=alignedBackMarquees([Number.NaN,-1],600,[0,0]);
     expect(marqueePlacements(invalid,10,90)).toEqual([]);
+  });
+
+  it('adds a shared pause after the longer row and preserves the offset on repeat', () => {
+    const [zh, en] = alignedBackMarquees([350,900], 1000, [1000,1000], 420, 100);
+    const speed = 100;
+    expect(zh.period).toBe(2420);
+    expect(en.period).toBe(2420);
+    expect(marqueePlacements(zh, 13.19, speed)).toEqual([]);
+    expect(marqueePlacements(en, 13.19, speed)).not.toEqual([]);
+    for (const row of [zh, en]) {
+      expect(marqueePlacements(row, 13.2, speed)).toEqual([]);
+      expect(marqueePlacements(row, 14.199, speed)).toEqual([]);
+    }
+    expect(marqueePlacements(zh, 14.201, speed)[0].x).toBeCloseTo(999.9);
+    expect(marqueePlacements(en, 14.201, speed)).toEqual([]);
+    expect(marqueePlacements(zh, 24.2, speed)[0].x).toBeCloseTo(0);
+    expect(marqueePlacements(en, 24.2, speed)[0].x).toBeCloseTo(420);
   });
 });

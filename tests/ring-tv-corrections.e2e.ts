@@ -1,3 +1,4 @@
+/** 验证各车型的下一站标题和 4 号线电视双卡片。 */
 import {test,expect} from '@playwright/test';
 import {mkdir,writeFile} from 'node:fs/promises';
 

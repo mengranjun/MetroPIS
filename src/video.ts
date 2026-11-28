@@ -1,3 +1,4 @@
+/** 装载静音循环的电视视频，管理内置或导入素材及其资源释放。 */
 export const PLACEHOLDER_VIDEO_URL = '/media/pis-placeholder.mp4';
 
 const loadTimeoutMs = 15000;

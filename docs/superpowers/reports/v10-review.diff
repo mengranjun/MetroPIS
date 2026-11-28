@@ -1,0 +1,814 @@
+--- before/src/data.ts
++++ after/src/data.ts
+@@ -167,11 +167,11 @@
+       }
+     }
+     const englishTemplate=state.phase==='next'?state.terminalNextEn??TERMINAL_NEXT_DEFAULTS.english:state.terminalArrivalEn??TERMINAL_ARRIVAL_DEFAULTS.english;
+     return withTransferAnnouncement({chinese:`${servicePrefix}${substitute(chinese)}`,english:substitute(englishTemplate)},state);
+   }
+-  const terminal = shouldShowTerminal(state) ? `本次终点站${state.terminal || state.direction}。` : '';
++  const terminal = state.phase === 'next' && shouldShowTerminal(state) ? `本次终点站${state.terminal || state.direction}。` : '';
+   const doorInstruction=`开${state.doorSide==='right'?'右':'左'}边门。`;
+   const englishNext=`Next station: ${english}. Doors will open on the ${state.doorSide}.`;
+   if(getPreset(state.presetId).line==='16'&&state.phase==='next'){
+     const chinese=state.serviceMode16==='express'?`${getService16AnnouncementPrefix(state)}下一站：${name}，${doorInstruction}`:state.serviceMode16==='direct'?`${getService16AnnouncementPrefix(state)}下一站终点站${name}。${doorInstruction}`:`${shouldShowTerminal(state)?`本次列车终点站${state.terminal||state.direction}。`:''}下一站${name}。${doorInstruction}`;
+     return withTransferAnnouncement({chinese,english:state.serviceMode16==='direct'?`Next stop is the terminal station:${english}.Doors will open on the ${state.doorSide}.`:englishNext},state);
+--- before/src/renderer.ts
++++ after/src/renderer.ts
+@@ -670,11 +670,11 @@
+   panel(ctx, 8, 8, 944, 524, '#242626', 3);
+   const x = 15, y = 15, videoWidth = 649, rightX = 670, cardWidth = 275;
+   videoFrame(ctx, media, x, y, videoWidth, 452);
+   const showTerminal = shouldShowTerminal(state);
+   const ringService = getPreset(state.presetId).line === '4' && !showTerminal;
+-  stationCard(ctx, state.phase==='arriving'&&(state.stationLabel??'下一站')==='下一站'?'到站':state.stationLabel??'下一站', state.phase==='arriving'&&/^next station$/i.test(state.stationLabelEn??'Next station')?'Now at':state.stationLabelEn??'Next station', state.nextStation, state.nextStationEn, rightX, y, cardWidth, showTerminal || ringService ? 249 : 510);
++  stationCard(ctx, state.phase==='arriving'&&(state.stationLabel??'下一站')==='下一站'?'当前站':state.stationLabel??'下一站', state.phase==='arriving'&&/^next station$/i.test(state.stationLabelEn??'Next station')?'Current Station':state.stationLabelEn??'Next station', state.nextStation, state.nextStationEn, rightX, y, cardWidth, showTerminal || ringService ? 249 : 510);
+   if (showTerminal || ringService) stationCard(ctx, state.terminalLabel ?? '终点站', state.terminalLabelEn ?? 'Terminal Station', ringService ? `${getRingDirection(state)}运行` : state.terminal, ringService ? getRingDirection(state)==='内圈'?'Inner Circle':'Outer Circle' : getTerminalEnglish(state), rightX, 270, cardWidth, 255);
+   ctx.save(); round(ctx, x, 473, videoWidth, 52, 6); ctx.clip();
+   ctx.fillStyle = '#fbfbf8'; ctx.fillRect(x, 473, videoWidth, 52);
+   ctx.font = `400 30px ${HEITI_FONT}`;
+   ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = '#111';
+--- before/src/audio-library.ts
++++ after/src/audio-library.ts
+@@ -24,20 +24,36 @@
+   enabled: boolean;
+   /** Silence before this item, in seconds. */
+   delayBefore: number;
+   /** Linear gain: 0 is silent, 1 is the original volume, 2 is double. */
+   volume: number;
++  /** Legacy entries without a phase belong to the next-station queue. */
++  phase?: 'next' | 'arriving';
++  terminalTag?: boolean;
++  station?: string;
++  mismatch?: 'skip' | 'speak';
++  fallbackText?: string;
++  fallbackLanguage?: string;
++};
++
++export type AudioQueueContext = {
++  phase: 'next' | 'arriving';
++  station: string;
++  stationEn: string;
++  messageZh: string;
++  messageEn: string;
+ };
+ 
+ export type AudioLibraryState = { assets: AudioAsset[]; queue: AudioQueueItem[] };
+ export type AudioAssetSort = 'name-asc' | 'name-desc' | 'imported-asc' | 'imported-desc' | 'modified-asc' | 'modified-desc';
+ export type AudioAssetMatch = { line?: string; preset?: string; prioritizeMatches?: boolean };
+ 
+ export const AUDIO_LIBRARY_DATABASE = 'sh-pis-audio-library-v1';
+ export const MAX_AUDIO_FILE_BYTES = 100 * 1024 * 1024;
+ export const MAX_AUDIO_QUEUE_SECONDS = 600;
+ const OUTPUT_SAMPLE_RATE = 24_000;
++const SPEECH_REQUEST_TIMEOUT_MS = 35_000;
+ const STORE = 'library';
+ const RECORD = 'current';
+ const blankMetadata = (): AudioMetadata => ({ line: '', preset: '', language: '', recordedAt: '', note: '' });
+ const newId = () => globalThis.crypto.randomUUID();
+ const abortError = () => new DOMException('音频合成已取消。', 'AbortError');
+@@ -79,11 +95,17 @@
+   }
+   const queueIds = new Set<string>();
+   for (const item of state.queue) {
+     if (!item.id || queueIds.has(item.id) || typeof item.assetId !== 'string' || typeof item.enabled !== 'boolean' ||
+       !Number.isFinite(item.delayBefore) || item.delayBefore < 0 || item.delayBefore > MAX_AUDIO_QUEUE_SECONDS ||
+-      !Number.isFinite(item.volume) || item.volume < 0 || item.volume > 2) throw new Error('本地音频队列数据无效。');
++      !Number.isFinite(item.volume) || item.volume < 0 || item.volume > 2 ||
++      (item.phase !== undefined && item.phase !== 'next' && item.phase !== 'arriving') ||
++      (item.terminalTag !== undefined && typeof item.terminalTag !== 'boolean') ||
++      (item.station !== undefined && typeof item.station !== 'string') ||
++      (item.mismatch !== undefined && item.mismatch !== 'skip' && item.mismatch !== 'speak') ||
++      (item.fallbackText !== undefined && typeof item.fallbackText !== 'string') ||
++      (item.fallbackLanguage !== undefined && typeof item.fallbackLanguage !== 'string')) throw new Error('本地音频队列数据无效。');
+     queueIds.add(item.id);
+   }
+ }
+ 
+ /** Blobs, editable metadata and queue order are committed in one IndexedDB transaction. */
+@@ -238,10 +260,21 @@
+ 
+ export function createAudioQueueItem(assetId: string): AudioQueueItem {
+   return { id: newId(), assetId, enabled: true, delayBefore: 0, volume: 1 };
+ }
+ 
++function stationMismatch(item: AudioQueueItem, context: AudioQueueContext): boolean {
++  const station = item.station?.trim();
++  return Boolean(station && station !== context.station.trim());
++}
++
++/** Select a scene without rewriting legacy items or mutating the persisted queue. */
++export function resolveAudioQueue(queue: readonly AudioQueueItem[], context: AudioQueueContext): AudioQueueItem[] {
++  return queue.filter(item => item.enabled && (item.phase ?? 'next') === context.phase &&
++    (!stationMismatch(item, context) || item.mismatch === 'speak'));
++}
++
+ export function removeAudioAsset(state: AudioLibraryState, assetId: string): AudioLibraryState {
+   return { assets: state.assets.filter(asset => asset.id !== assetId), queue: state.queue.filter(item => item.assetId !== assetId) };
+ }
+ 
+ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+@@ -264,17 +297,69 @@
+   view.setUint32(24, OUTPUT_SAMPLE_RATE, true); view.setUint32(28, OUTPUT_SAMPLE_RATE * 2, true);
+   view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, frames * 2, true);
+   return header;
+ }
+ 
++function speechLanguage(item: AudioQueueItem, asset: AudioAsset): string {
++  const explicit = item.fallbackLanguage?.trim();
++  const language = explicit || asset.metadata.language.trim();
++  if (/^(?:英语|英文|english|en)$/i.test(language)) return 'en-US';
++  if (/^(?:中文|汉语|普通话|国语|chinese|zh)$/i.test(language)) return 'zh-CN';
++  if (explicit) {
++    try {
++      const [canonical] = Intl.getCanonicalLocales(explicit);
++      if (canonical) return canonical;
++    } catch { /* Surface invalid explicit choices instead of choosing another voice. */ }
++    throw new Error('系统语音语言无效，请使用中文、英语或有效的语言代码。');
++  }
++  return /^en(?:-|$)/i.test(language) ? 'en-US' : 'zh-CN';
++}
++
++async function synthesizeQueueSpeech(item: AudioQueueItem, asset: AudioAsset, context: AudioQueueContext, signal?: AbortSignal): Promise<ArrayBuffer> {
++  checkAbort(signal);
++  const template = item.fallbackText?.trim() || '{station}';
++  const text = template.replace(/\{(station|stationEn|messageZh|messageEn)\}/g,
++    (_match, field: 'station' | 'stationEn' | 'messageZh' | 'messageEn') => context[field]);
++  const language = speechLanguage(item, asset);
++  const controller = new AbortController();
++  const cancelled = () => controller.abort();
++  let timedOut = false;
++  signal?.addEventListener('abort', cancelled, { once: true });
++  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, SPEECH_REQUEST_TIMEOUT_MS);
++  try {
++    const response = await abortable(fetch('/api/speech', {
++      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language }), signal: controller.signal,
++    }), controller.signal);
++    if (!response.ok) {
++      let detail = await abortable(response.text(), controller.signal);
++      try {
++        const payload = JSON.parse(detail) as { error?: unknown };
++        if (typeof payload.error === 'string') detail = payload.error;
++      } catch { /* Plain-text server failures remain visible. */ }
++      throw new Error(`系统语音合成失败（${response.status}）。${detail.slice(0, 500)}`);
++    }
++    const bytes = await abortable(response.arrayBuffer(), controller.signal);
++    if (bytes.byteLength > MAX_AUDIO_FILE_BYTES) throw new Error('系统语音返回的音频超过 100 MB 限制。');
++    return bytes;
++  } catch (error) {
++    checkAbort(signal);
++    if (timedOut) throw new Error('系统语音合成超时，请稍后重试。');
++    throw new Error(`系统语音合成失败。${error instanceof Error ? ` ${error.message}` : ''}`);
++  } finally {
++    clearTimeout(timeout);
++    signal?.removeEventListener('abort', cancelled);
++  }
++}
++
+ /** Decode every enabled source, then concatenate PCM with silence and gain. No media plays during rendering. */
+ export async function renderAudioQueue(
+   assets: readonly AudioAsset[], queue: readonly AudioQueueItem[], signal?: AbortSignal,
+   onProgress?: (fraction: number) => void,
++  queueContext?: AudioQueueContext,
+ ): Promise<File> {
+   checkAbort(signal);
+-  const enabled = queue.filter(item => item.enabled);
++  const enabled = queueContext ? resolveAudioQueue(queue, queueContext) : queue.filter(item => item.enabled);
+   if (!enabled.length) throw new Error('请先在合成队列中启用至少一个音频片段。');
+   const library = new Map(assets.map(asset => [asset.id, asset]));
+   for (const item of enabled) {
+     if (!library.has(item.assetId)) throw new Error('队列中的音频素材已缺失或不存在，请删除该项后重新添加。');
+     if (!Number.isFinite(item.delayBefore) || item.delayBefore < 0 || item.delayBefore > MAX_AUDIO_QUEUE_SECONDS) throw new Error('片段播放前等待时间必须在 0 至 600 秒之间。');
+@@ -286,34 +371,39 @@
+   const cancelled = () => { if (context.state !== 'closed') void context.close().catch(() => undefined); };
+   signal?.addEventListener('abort', cancelled, { once: true });
+   try {
+     onProgress?.(0);
+     const decoded = new Map<string, AudioBuffer>();
++    const buffers: AudioBuffer[] = [];
+     let totalFrames = 0;
+     for (let index = 0; index < enabled.length; index++) {
+       checkAbort(signal);
+       const item = enabled[index], asset = library.get(item.assetId)!;
+-      let buffer = decoded.get(asset.id);
++      const speak = queueContext && stationMismatch(item, queueContext) && item.mismatch === 'speak';
++      let buffer = speak ? undefined : decoded.get(asset.id);
+       if (!buffer) {
+         try {
+-          if (asset.blob.size > MAX_AUDIO_FILE_BYTES) throw new Error('文件超过 100 MB');
+-          buffer = await abortable(context.decodeAudioData(await abortable(asset.blob.arrayBuffer(), signal)), signal);
++          if (!speak && asset.blob.size > MAX_AUDIO_FILE_BYTES) throw new Error('文件超过 100 MB');
++          const bytes = speak ? await synthesizeQueueSpeech(item, asset, queueContext!, signal) : await abortable(asset.blob.arrayBuffer(), signal);
++          buffer = await abortable(context.decodeAudioData(bytes), signal);
+         } catch (error) {
+           checkAbort(signal);
++          if (speak) throw new Error(`队列第 ${queue.indexOf(item) + 1} 项：系统语音合成失败。${error instanceof Error ? ` ${error.message}` : ''}`);
+           throw new Error(`队列第 ${queue.indexOf(item) + 1} 项：无法解码“${asset.name}”，文件可能损坏或浏览器不支持其格式。${error instanceof Error ? ` ${error.message}` : ''}`);
+         }
+         if (!Number.isFinite(buffer.duration) || buffer.duration <= 0 || !buffer.numberOfChannels) throw new Error(`“${asset.name}”没有可用的音频内容。`);
+-        decoded.set(asset.id, buffer);
++        if (!speak) decoded.set(asset.id, buffer);
+       }
++      buffers.push(buffer);
+       totalFrames += Math.round(item.delayBefore * OUTPUT_SAMPLE_RATE) + Math.round(buffer.duration * OUTPUT_SAMPLE_RATE);
+       if (totalFrames > MAX_AUDIO_QUEUE_SECONDS * OUTPUT_SAMPLE_RATE) throw new Error('合成音频总时长不能超过 600 秒，请缩短片段或等待时间。');
+       onProgress?.((index + 1) / enabled.length * 0.6);
+     }
+     const pcm = new ArrayBuffer(totalFrames * 2), view = new DataView(pcm);
+     let offset = 0, yieldedAt = 0;
+-    for (const item of enabled) {
+-      const buffer = decoded.get(item.assetId)!;
++    for (const [index, item] of enabled.entries()) {
++      const buffer = buffers[index];
+       const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
+       offset += Math.round(item.delayBefore * OUTPUT_SAMPLE_RATE);
+       const frames = Math.round(buffer.duration * OUTPUT_SAMPLE_RATE), ratio = buffer.sampleRate / OUTPUT_SAMPLE_RATE;
+       for (let start = 0; start < frames; start += OUTPUT_SAMPLE_RATE) {
+         checkAbort(signal);
+--- before/src/AudioWorkbench.tsx
++++ after/src/AudioWorkbench.tsx
+@@ -1,22 +1,25 @@
+ import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+ import { createPortal } from 'react-dom';
+ import { ArrowDown, ArrowUp, Download, FolderOpen, Headphones, LoaderCircle, Music2, Play, Plus, Trash2, Upload, X } from 'lucide-react';
+ import { LINES, PRESETS } from './data';
+-import { createAudioQueueItem, importAudioFiles, inferAudioMetadata, loadAudioLibrary, removeAudioAsset, renderAudioQueue, saveAudioLibrary, sortAudioAssets, type AudioAsset, type AudioAssetSort, type AudioLibraryState, type AudioMetadata, type AudioQueueItem } from './audio-library';
++import { createAudioQueueItem, importAudioFiles, inferAudioMetadata, loadAudioLibrary, removeAudioAsset, renderAudioQueue, resolveAudioQueue, saveAudioLibrary, sortAudioAssets, type AudioAsset, type AudioAssetSort, type AudioLibraryState, type AudioMetadata, type AudioQueueContext, type AudioQueueItem } from './audio-library';
+ import './audio-workbench.css';
+ 
+ interface AudioWorkbenchProps {
+   line: string;
+   presetId: string;
+-  onApply: (file: File) => void;
++  context: AudioQueueContext;
++  onApply: (file: File | null, library: AudioLibraryState) => void;
+   onNotice?: (message: string) => void;
+ }
+ 
+ const emptyMetadata = (): AudioMetadata => ({ line: '', preset: '', language: '', recordedAt: '', note: '' });
+ const preferenceKey = 'sh-pis-audio-workbench-v1';
+ const audioAccept = 'audio/*,.wav,.mp3,.ogg,.m4a,.flac,.aac,.opus,.webm,.aiff,.aif';
++const queuePhase = (item: AudioQueueItem) => item.phase ?? 'next';
++const phaseLabel = (phase: AudioQueueContext['phase']) => phase === 'arriving' ? '到站播报队列' : '预备播报队列';
+ // Shared across tab mounts so reopening waits for the last edit to reach IndexedDB.
+ let libraryWriteChain: Promise<void> = Promise.resolve();
+ const sortOptions: [AudioAssetSort, string][] = [['name-asc', '文件名 · 拼音 A → Z'], ['name-desc', '文件名 · 拼音 Z → A'], ['imported-desc', '导入时间 · 最新优先'], ['imported-asc', '导入时间 · 最早优先'], ['modified-desc', '文件修改时间 · 最新优先'], ['modified-asc', '文件修改时间 · 最早优先']];
+ interface Preferences { selectedId: string; search: string; sort: AudioAssetSort; prioritize: boolean; batch: AudioMetadata }
+ 
+@@ -53,30 +56,41 @@
+     <label><span>录制日期</span><input aria-label={`${prefix}录制日期`} type="date" value={value.recordedAt} onChange={event => set('recordedAt', event.target.value)} /></label>
+     <label className="aw-note-field"><span>备注</span><textarea aria-label={`${prefix}备注`} rows={2} placeholder={prefix === '批量' ? '此后导入的文件统一附加此备注' : '录制地点、方向、站名或剪辑说明'} value={value.note} onChange={event => set('note', event.target.value)} /></label>
+   </div>;
+ }
+ 
+-export function AudioWorkbench({ line, presetId, onApply, onNotice }: AudioWorkbenchProps) {
++export function AudioWorkbench({ line, presetId, context, onApply, onNotice }: AudioWorkbenchProps) {
+   const [open, setOpen] = useState(false);
+   const [library, setLibrary] = useState<AudioLibraryState>({ assets: [], queue: [] });
+   const [preferences, setPreferences] = useState(readPreferences);
+   const [loaded, setLoaded] = useState(false), [loadAttempt, setLoadAttempt] = useState(0);
+   const [error, setError] = useState(''), [preferenceError, setPreferenceError] = useState('');
+   const [status, setStatus] = useState(''), [saveStatus, setSaveStatus] = useState('正在读取音频库…');
+   const [importing, setImporting] = useState(false), [dragging, setDragging] = useState(false);
+   const [busy, setBusy] = useState(false), [progress, setProgress] = useState(0);
+   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
++  const [activePhase, setActivePhase] = useState<AudioQueueContext['phase']>(context.phase);
+   const inputRef = useRef<HTMLInputElement>(null), launcherRef = useRef<HTMLButtonElement>(null), dialogRef = useRef<HTMLElement>(null), audioRef = useRef<HTMLAudioElement>(null);
+   const controllerRef = useRef<AbortController | null>(null), saveVersion = useRef(0), importLock = useRef(false);
+   const assetsById = useMemo(() => new Map(library.assets.map(asset => [asset.id, asset])), [library.assets]);
+   const selected = assetsById.get(preferences.selectedId);
+   const filteredAssets = useMemo(() => {
+     const query = preferences.search.trim().toLocaleLowerCase();
+     const filtered = library.assets.filter(asset => !query || [asset.name, ...Object.values(asset.metadata), presetLabel(asset.metadata.preset)].join(' ').toLocaleLowerCase().includes(query));
+     return sortAudioAssets(filtered, preferences.sort, { line, preset: presetId, prioritizeMatches: preferences.prioritize });
+   }, [library.assets, preferences.search, preferences.sort, preferences.prioritize, line, presetId]);
+-  const enabledCount = library.queue.filter(item => item.enabled).length;
++  const activeQueue = library.queue.filter(item => queuePhase(item) === activePhase);
++  const enabledCount = activeQueue.filter(item => item.enabled).length;
++  const previewContext = { ...context, phase: activePhase };
++  const resolvedPreviewCount = resolveAudioQueue(library.queue, previewContext).length;
++
++  useEffect(() => { setActivePhase(context.phase); }, [context.phase]);
++
++  useEffect(() => {
++    controllerRef.current?.abort();
++    setPreview(null);
++  }, [context.phase, context.station, context.stationEn, context.messageZh, context.messageEn]);
+ 
+   useEffect(() => {
+     let active = true;
+     setLoaded(false); setSaveStatus('正在读取音频库…'); setError('');
+     libraryWriteChain.catch(() => {}).then(() => loadAudioLibrary()).then(next => {
+@@ -135,13 +149,13 @@
+   function updateQueue(id: string, patch: Partial<AudioQueueItem>) {
+     setLibrary(previous => ({ ...previous, queue: previous.queue.map(item => item.id === id ? { ...item, ...patch } : item) }));
+   }
+   function moveQueue(index: number, direction: -1 | 1) {
+     setLibrary(previous => {
+-      const queue = [...previous.queue], target = index + direction;
+-      if (target < 0 || target >= queue.length) return previous;
+-      [queue[index], queue[target]] = [queue[target], queue[index]];
++      const queue = [...previous.queue], indices = queue.flatMap((item, position) => queuePhase(item) === activePhase ? [position] : []), target = index + direction;
++      if (target < 0 || target >= indices.length) return previous;
++      [queue[indices[index]], queue[indices[target]]] = [queue[indices[target]], queue[indices[index]]];
+       return { ...previous, queue };
+     });
+   }
+   async function importFiles(files: File[]) {
+     if (!files.length || !loaded || busy || importLock.current) return;
+@@ -152,42 +166,55 @@
+       patchPreferences({ selectedId: imported[0]?.id || preferences.selectedId });
+       setStatus(`已导入 ${imported.length} 个音频，可加入播报队列。`);
+     } catch (reason) { setError(errorMessage(reason)); setStatus('导入未完成，请检查文件后重试。'); }
+     finally { importLock.current = false; setImporting(false); }
+   }
+-  function dropFiles(event: DragEvent) { event.preventDefault(); setDragging(false); void importFiles([...event.dataTransfer.files]); }
++  function dragFiles(event: DragEvent) {
++    if (![...event.dataTransfer.types].includes('Files')) return;
++    event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragging(true);
++  }
++  function leaveFiles(event: DragEvent) {
++    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
++  }
++  function dropFiles(event: DragEvent) { event.preventDefault(); event.stopPropagation(); setDragging(false); void importFiles([...event.dataTransfer.files]); }
+   function previewAsset(asset: AudioAsset) { setPreview({ url: URL.createObjectURL(asset.blob), name: asset.name }); setStatus('正在试听素材'); }
+   async function compile(action: 'preview' | 'apply' | 'download') {
+     if (controllerRef.current || importing) return;
+     const controller = new AbortController(); controllerRef.current = controller;
+     setBusy(true); setProgress(0); setError(''); setStatus('正在解码并合成队列…'); setPreview(null);
+     try {
+-      const file = await renderAudioQueue(library.assets, library.queue, controller.signal, setProgress);
++      const compileContext = action === 'apply' ? context : previewContext;
++      if (!resolveAudioQueue(library.queue, compileContext).length) {
++        if (action === 'apply') { onApply(null, library); setStatus('当前场景队列为空，已应用静音'); onNotice?.('播报队列已应用；当前场景没有匹配音频，将保持静音。'); }
++        else setStatus('当前站点没有可播放的队列项');
++        return;
++      }
++      const file = await renderAudioQueue(library.assets, library.queue, controller.signal, setProgress, compileContext);
+       if (controller.signal.aborted) return;
+-      if (action === 'preview') { setPreview({ url: URL.createObjectURL(file), name: '完整播报队列' }); setStatus('队列已合成，正在试听'); }
+-      else if (action === 'apply') { onApply(file); setStatus('队列已应用到动画'); onNotice?.('播报队列已应用，播放及 MP4 导出将使用合成音频。'); }
++      if (action === 'preview') { setPreview({ url: URL.createObjectURL(file), name: phaseLabel(activePhase) }); setStatus('队列已合成，正在试听'); }
++      else if (action === 'apply') { onApply(file, library); setStatus('队列已应用到动画'); onNotice?.('两组播报队列已应用，播放及 MP4 导出将按当前阶段和站点选择音频。'); }
+       else { downloadFile(file); setStatus('队列 WAV 已生成并开始下载'); }
+     } catch (reason) { if (controller.signal.aborted) setStatus('已取消队列合成'); else { setError(errorMessage(reason)); setStatus('队列合成失败'); } }
+     finally { if (controllerRef.current === controller) { controllerRef.current = null; setBusy(false); } }
+   }
+ 
+   return <>
+     <section className="aw-launcher" aria-label="音频素材库入口">
+       <div className="aw-launcher-heading"><Music2 size={18} /><div><strong>音频素材与播报队列</strong><small>{library.assets.length} 个素材 · {library.queue.length} 项队列</small></div></div>
+       <button ref={launcherRef} type="button" className="aw-button aw-primary aw-open" aria-label="打开音频工作台" onClick={() => setOpen(true)}><FolderOpen size={16} />打开音频工作台</button>
+-      <div className={`aw-mini-drop ${dragging ? 'aw-dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { setOpen(true); dropFiles(event); }}><Upload size={15} /><span>可将多个音频拖到这里</span></div>
++      <div className={`aw-mini-drop ${dragging ? 'aw-dragging' : ''}`} onDragOver={dragFiles} onDragLeave={leaveFiles} onDrop={event => { setOpen(true); dropFiles(event); }}><Upload size={15} /><span>可将多个音频拖到这里</span></div>
+       {(error || preferenceError) && !open && <p className="aw-error" role="alert">{error || preferenceError}</p>}
+     </section>
+     {open && createPortal(<div className="aw-backdrop">
+-      <section ref={dialogRef} className="aw-dialog" role="dialog" aria-modal="true" aria-labelledby="aw-title">
+-        <header className="aw-header"><div className="aw-title-wrap"><span className="aw-title-icon"><Headphones size={23} /></span><div><span className="aw-eyebrow">AUDIO WORKBENCH</span><h2 id="aw-title">音频素材与播报队列</h2><p>整理实录素材，按顺序编排播报与间隔</p></div></div><button type="button" className="aw-icon-button" aria-label="关闭音频工作台" onClick={closeWorkbench}><X size={22} /></button></header>
+-        <div className="aw-context"><span>当前场景 <strong>{line} 号线 · {presetLabel(presetId)}</strong></span><span className={saveStatus === '保存失败' ? 'aw-error-text' : ''} role="status">{saveStatus}</span></div>
++      <section ref={dialogRef} className={`aw-dialog ${dragging ? 'aw-dialog-dragging' : ''}`} role="dialog" aria-modal="true" aria-labelledby="aw-title" onDragOver={dragFiles} onDragLeave={leaveFiles} onDrop={dropFiles}>
++        <header className="aw-header"><div className="aw-title-wrap"><span className="aw-title-icon"><Headphones size={23} /></span><div><span className="aw-eyebrow">AUDIO WORKBENCH</span><h2 id="aw-title">音频素材与播报队列</h2><p>编排预备与到站播报 · 窗口任意位置均可拖入音频</p></div></div><button type="button" className="aw-icon-button" aria-label="关闭音频工作台" onClick={closeWorkbench}><X size={22} /></button></header>
++        <div className="aw-context"><span>当前场景 <strong>{line} 号线 · {presetLabel(presetId)} · {context.station || '未填写站名'} · {context.phase === 'arriving' ? '到站' : '预备播报'}</strong></span><span className={saveStatus === '保存失败' ? 'aw-error-text' : ''} role="status">{saveStatus}</span></div>
+         {(error || preferenceError) && <div className="aw-error" role="alert">{error || preferenceError}{!loaded && <button type="button" className="aw-text-button" onClick={() => setLoadAttempt(value => value + 1)}>重新读取</button>}{loaded && saveStatus === '保存失败' && <button type="button" className="aw-text-button" onClick={() => { setError(''); setLibrary(previous => ({ ...previous })); }}>重试保存</button>}</div>}
+         <div className="aw-body"><fieldset className="aw-controls" disabled={busy || importing || !loaded}>
+           <legend className="aw-sr-only">素材管理与队列编排</legend>
+           <div className="aw-import-panel">
+-            <div data-testid="audio-import-dropzone" className={`aw-import-drop ${dragging ? 'aw-dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={dropFiles}>
++            <div data-testid="audio-import-dropzone" className={`aw-import-drop ${dragging ? 'aw-dragging' : ''}`}>
+               <Upload size={22} /><strong>{importing ? '正在导入…' : '拖入多个音频文件'}</strong><span>MP3 / WAV / M4A / OGG 等 · 单个最大 100 MB</span><button type="button" className="aw-button" onClick={() => inputRef.current?.click()}><Plus size={14} />选择文件</button>
+               <input ref={inputRef} type="file" accept={audioAccept} multiple hidden aria-label="批量导入音频文件" onChange={event => { void importFiles([...event.target.files || []]); event.target.value = ''; }} />
+             </div>
+             <details className="aw-batch" open><summary>导入时批量填写信息 <span>留空时从文件名识别</span></summary><MetadataFields prefix="批量" value={preferences.batch} onChange={batch => patchPreferences({ batch })} /></details>
+           </div>
+@@ -197,35 +224,41 @@
+               <label className="aw-search"><span className="aw-sr-only">搜索音频素材</span><input aria-label="搜索音频素材" type="search" placeholder="搜索文件名、车型、语言或备注…" value={preferences.search} onChange={event => patchPreferences({ search: event.target.value })} /></label>
+               <div className="aw-list-tools"><select aria-label="素材排序" value={preferences.sort} onChange={event => patchPreferences({ sort: event.target.value as AudioAssetSort })}>{sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><label className="aw-checkbox"><input type="checkbox" aria-label="优先当前线路和车型" checked={preferences.prioritize} onChange={event => patchPreferences({ prioritize: event.target.checked })} />优先当前线路 / 车型</label></div>
+               <div className="aw-asset-list">
+                 {filteredAssets.length ? filteredAssets.map(asset => <div data-testid="audio-asset-row" key={asset.id} className={`aw-asset-row ${asset.id === selected?.id ? 'aw-selected' : ''}`}>
+                   <button type="button" className="aw-asset-select" aria-label={`编辑素材 ${asset.name}`} aria-pressed={asset.id === selected?.id} onClick={() => patchPreferences({ selectedId: asset.id })}><span className="aw-file-icon"><Music2 size={17} /></span><span><strong>{asset.name}</strong><small>{[asset.metadata.line && `${asset.metadata.line} 号线`, asset.metadata.preset, asset.metadata.language, asset.metadata.recordedAt].filter(Boolean).join(' · ') || '待填写素材信息'}</small><small>导入 {dateLabel(asset.importedAt)} · {sizeLabel(asset.blob.size)}</small></span></button>
+-                  <button type="button" className="aw-icon-button" aria-label={`加入队列 ${asset.name}`} title="加入队列，可重复添加" onClick={() => { setLibrary(previous => ({ ...previous, queue: [...previous.queue, createAudioQueueItem(asset.id)] })); setStatus('已加入队列'); }}><Plus size={18} /></button>
++                  <button type="button" className="aw-icon-button" aria-label={`加入队列 ${asset.name}`} title={`加入${phaseLabel(activePhase)}，可重复添加`} onClick={() => { setLibrary(previous => ({ ...previous, queue: [...previous.queue, { ...createAudioQueueItem(asset.id), phase: activePhase }] })); setStatus(`已加入${phaseLabel(activePhase)}`); }}><Plus size={18} /></button>
+                 </div>) : <div className="aw-empty"><Music2 size={27} /><strong>{preferences.search ? '没有找到匹配素材' : '从第一段实录开始'}</strong><p>{preferences.search ? '试试其他文件名或备注关键词。' : '拖入音频后，可填写车型、语言与备注。'}</p></div>}
+               </div>
+               {selected && <div className="aw-detail"><div className="aw-detail-heading"><div><h4 title={selected.name}>{selected.name}</h4><p>修改时间 {dateLabel(selected.lastModified)}</p></div><button type="button" className="aw-button aw-small" aria-label={`试听素材 ${selected.name}`} onClick={() => previewAsset(selected)}><Play size={13} />试听</button></div><MetadataFields prefix="素材" value={selected.metadata} onChange={updateAssetMetadata} /><div className="aw-detail-actions"><button type="button" className="aw-text-button" onClick={() => updateAssetMetadata(inferAudioMetadata(selected.name))}>重新从文件名识别</button><button type="button" className="aw-text-button aw-danger" onClick={() => { setLibrary(previous => removeAudioAsset(previous, selected.id)); setPreview(null); patchPreferences({ selectedId: library.assets.find(asset => asset.id !== selected.id)?.id || '' }); setStatus('素材及其队列引用已删除'); }}><Trash2 size={13} />删除所选素材</button></div><p className="aw-detail-note">删除素材会一并移除队列中引用它的项目。</p></div>}
+             </section>
+             <section className="aw-queue" aria-label="播报队列">
+-              <div className="aw-section-heading"><h3>播报队列 <span>{library.queue.length}</span></h3><button type="button" className="aw-text-button aw-danger" disabled={!library.queue.length} onClick={() => { setLibrary(previous => ({ ...previous, queue: [] })); setStatus('队列已清空，素材保留在素材库'); }}>清空队列</button></div>
+-              <p className="aw-queue-intro">依序播放 · 等待时间位于每段音频之前 · 取消勾选可跳过</p>
+-              <div className="aw-queue-list">
+-                {library.queue.length ? library.queue.map((item, index) => {
++              <div className="aw-phase-tabs" role="tablist" aria-label="播报阶段队列">{(['next', 'arriving'] as const).map(phase => <button key={phase} id={`aw-tab-${phase}`} type="button" role="tab" aria-selected={activePhase === phase} aria-controls="aw-phase-panel" className={activePhase === phase ? 'aw-active' : ''} onClick={() => { setActivePhase(phase); setPreview(null); }}>{phaseLabel(phase)}<span>{library.queue.filter(item => queuePhase(item) === phase).length}</span></button>)}</div>
++              <div className="aw-section-heading"><h3>{phaseLabel(activePhase)} <span>{activeQueue.length}</span></h3><button type="button" className="aw-text-button aw-danger" disabled={!activeQueue.length} onClick={() => { setLibrary(previous => ({ ...previous, queue: previous.queue.filter(item => queuePhase(item) !== activePhase) })); setStatus(`${phaseLabel(activePhase)}已清空，素材和另一队列保留`); }}>清空队列</button></div>
++              <p className="aw-queue-intro">加入素材、清空和排序仅作用于此队列。等待位于每段之前，取消勾选可跳过。</p>
++              <div id="aw-phase-panel" role="tabpanel" aria-labelledby={`aw-tab-${activePhase}`} className="aw-queue-list">
++                {activeQueue.length ? activeQueue.map((item, index) => {
+                   const asset = assetsById.get(item.assetId);
+                   return <div data-testid="audio-queue-row" key={item.id} className={`aw-queue-row ${!item.enabled ? 'aw-skipped' : ''}`}>
+                     <div className="aw-queue-title"><label className="aw-checkbox"><input type="checkbox" aria-label={`启用第 ${index + 1} 项`} checked={item.enabled} onChange={event => updateQueue(item.id, { enabled: event.target.checked })} /><span className="aw-queue-number">{String(index + 1).padStart(2, '0')}</span></label><strong title={asset?.name}>{asset?.name || '素材已丢失'}</strong><button type="button" className="aw-icon-button" aria-label={`移除第 ${index + 1} 项`} onClick={() => setLibrary(previous => ({ ...previous, queue: previous.queue.filter(entry => entry.id !== item.id) }))}><X size={15} /></button></div>
+-                    <div className="aw-queue-controls"><label>等待 <input aria-label={`第 ${index + 1} 项等待秒数`} type="number" min={0} max={600} step={.1} value={item.delayBefore} onChange={event => updateQueue(item.id, { delayBefore: Math.max(0, Math.min(600, Number(event.target.value) || 0)) })} /> 秒</label><label>音量 <input aria-label={`第 ${index + 1} 项音量百分比`} type="number" min={0} max={200} step={5} value={Math.round(item.volume * 100)} onChange={event => updateQueue(item.id, { volume: Math.max(0, Math.min(200, Number(event.target.value) || 0)) / 100 })} /> %</label><div className="aw-reorder"><button type="button" className="aw-icon-button" disabled={index === 0} aria-label={`上移第 ${index + 1} 项`} onClick={() => moveQueue(index, -1)}><ArrowUp size={14} /></button><button type="button" className="aw-icon-button" disabled={index === library.queue.length - 1} aria-label={`下移第 ${index + 1} 项`} onClick={() => moveQueue(index, 1)}><ArrowDown size={14} /></button></div></div>
++                    <div className="aw-queue-controls"><label>等待 <input aria-label={`第 ${index + 1} 项等待秒数`} type="number" min={0} max={600} step={.1} value={item.delayBefore} onChange={event => updateQueue(item.id, { delayBefore: Math.max(0, Math.min(600, Number(event.target.value) || 0)) })} /> 秒</label><label>音量 <input aria-label={`第 ${index + 1} 项音量百分比`} type="number" min={0} max={200} step={5} value={Math.round(item.volume * 100)} onChange={event => updateQueue(item.id, { volume: Math.max(0, Math.min(200, Number(event.target.value) || 0)) / 100 })} /> %</label><div className="aw-reorder"><button type="button" className="aw-icon-button" disabled={index === 0} aria-label={`上移第 ${index + 1} 项`} onClick={() => moveQueue(index, -1)}><ArrowUp size={14} /></button><button type="button" className="aw-icon-button" disabled={index === activeQueue.length - 1} aria-label={`下移第 ${index + 1} 项`} onClick={() => moveQueue(index, 1)}><ArrowDown size={14} /></button></div></div>
++                    <div className="aw-queue-rules">
++                      <div className="aw-rule-station"><label className="aw-checkbox"><input type="checkbox" aria-label={`第 ${index + 1} 项终点标签`} checked={item.terminalTag ?? false} onChange={event => updateQueue(item.id, { terminalTag: event.target.checked })} />终点标签</label><label>适用站点<input aria-label={`第 ${index + 1} 项站点`} list="stations" placeholder="留空适用于所有站点" value={item.station ?? ''} onChange={event => updateQueue(item.id, { station: event.target.value })} /></label></div>
++                      <label className="aw-mismatch">站点不匹配时<select aria-label={`第 ${index + 1} 项站点不匹配时`} value={item.mismatch ?? 'skip'} onChange={event => updateQueue(item.id, { mismatch: event.target.value as 'skip' | 'speak' })}><option value="skip">跳过此项（含等待）</option><option value="speak">系统语音替代实录</option></select></label>
++                      {item.mismatch === 'speak' && <div className="aw-speech-fields"><label>替代文本<input aria-label={`第 ${index + 1} 项语音替代文本`} placeholder="{station}" value={item.fallbackText ?? ''} onChange={event => updateQueue(item.id, { fallbackText: event.target.value })} /></label><label>语言<select aria-label={`第 ${index + 1} 项语音替代语言`} value={item.fallbackLanguage ?? 'zh-CN'} onChange={event => updateQueue(item.id, { fallbackLanguage: event.target.value })}><option value="zh-CN">中文</option><option value="en-US">英文</option></select></label><p>{'留空读当前站名。变量：{station} 中文站名 · {stationEn} 英文站名 · {messageZh} 中文播报 · {messageEn} 英文播报。仍保留此项等待和音量。'}</p></div>}
++                    </div>
+                   </div>;
+                 }) : <div className="aw-empty"><Headphones size={30} /><strong>编排一段完整播报</strong><p>点击素材旁的 + 添加音频。<br />同一素材可多次使用。</p></div>}
+               </div>
+-              <div className="aw-queue-summary"><span>{enabledCount} 项启用 · {library.queue.length - enabledCount} 项跳过</span><span>等待共 {library.queue.filter(item => item.enabled).reduce((sum, item) => sum + item.delayBefore, 0).toFixed(1)} 秒</span></div>
+-              <p className="aw-format-note">合成为单声道 WAV，最长 10 分钟。应用后可随动画一起导出 MP4。</p>
++              <div className="aw-queue-summary"><span>{enabledCount} 项启用 · {activeQueue.length - enabledCount} 项停用 · 当前站匹配 {resolvedPreviewCount} 项</span><span>等待共 {resolveAudioQueue(library.queue, previewContext).reduce((sum, item) => sum + item.delayBefore, 0).toFixed(1)} 秒</span></div>
++              <p className="aw-format-note">终点标签仅作标记。站点按中文站名匹配，忽略两端空格。试听和下载使用当前标签页；应用保存两组队列，并随动画阶段、站点自动选择。编排更改后需重新应用。单声道 WAV 最长 10 分钟。</p>
+             </section>
+           </div>
+         </fieldset></div>
+         <footer className="aw-footer">
+           <div className="aw-feedback">{busy ? <><div className="aw-progress"><span style={{ width: `${progress * 100}%` }} /></div><span role="status"><LoaderCircle size={14} className="aw-spin" />正在合成 {Math.round(progress * 100)}%</span></> : <span role="status">{status || '素材与队列自动保存，可随时关闭后继续。'}</span>}{preview && <div className="aw-player"><span title={preview.name}>{preview.name}</span><audio ref={audioRef} controls src={preview.url} aria-label={`音频试听 ${preview.name}`} onError={() => setError('音频无法播放，请检查文件格式，或尝试重新导入 WAV / MP3。')} /><button type="button" className="aw-icon-button" aria-label="停止试听" onClick={() => setPreview(null)}><X size={14} /></button></div>}</div>
+-          <div className="aw-footer-actions">{busy ? <button type="button" className="aw-button" onClick={() => controllerRef.current?.abort()}>取消合成</button> : <><button type="button" className="aw-button" disabled={!loaded || !enabledCount || importing} onClick={() => void compile('preview')}><Play size={14} />试听队列</button><button type="button" className="aw-button" aria-label="下载队列 WAV" disabled={!loaded || !enabledCount || importing} onClick={() => void compile('download')}><Download size={14} />下载 WAV</button><button type="button" className="aw-button aw-primary" disabled={!loaded || !enabledCount || importing} onClick={() => void compile('apply')}><Headphones size={15} />合成并应用到动画</button></>}</div>
++          <div className="aw-footer-actions">{busy ? <button type="button" className="aw-button" onClick={() => controllerRef.current?.abort()}>取消合成</button> : <><button type="button" className="aw-button" disabled={!loaded || !resolvedPreviewCount || importing} onClick={() => void compile('preview')}><Play size={14} />试听队列</button><button type="button" className="aw-button" aria-label="下载队列 WAV" disabled={!loaded || !resolvedPreviewCount || importing} onClick={() => void compile('download')}><Download size={14} />下载 WAV</button><button type="button" className="aw-button aw-primary" disabled={!loaded || importing} onClick={() => void compile('apply')}><Headphones size={15} />合成并应用到动画</button></>}</div>
+         </footer>
+         <datalist id="aw-lines">{LINES.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</datalist><datalist id="aw-presets">{PRESETS.map(item => <option key={item.id} value={item.id}>{presetLabel(item.id)}</option>)}</datalist><datalist id="aw-languages"><option value="中文" /><option value="英文" /><option value="双语" /></datalist>
+       </section>
+     </div>, document.body)}
+   </>;
+--- before/src/audio-workbench.css
++++ after/src/audio-workbench.css
+@@ -1,3 +1,4 @@
+ .aw-launcher{margin:18px 0;border:1px solid #dce6df;border-radius:12px;padding:16px;background:#f8fbf8}.aw-launcher-heading{display:flex;gap:10px;align-items:center;margin-bottom:13px}.aw-launcher-heading>svg{color:#387660}.aw-launcher-heading strong{font-size:13px;display:block}.aw-launcher-heading small{display:block;color:#7a8b80;margin-top:4px}.aw-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;border:1px solid #dbe4de;background:#fff;padding:8px 13px;border-radius:7px;font-size:12px;white-space:nowrap}.aw-button:hover:enabled{background:#edf4ef;border-color:#a5c0b1}.aw-button.aw-primary{background:#215c49;border-color:#215c49;color:#fff}.aw-button.aw-primary:hover:enabled{background:#174b3b}.aw-open{width:100%}.aw-mini-drop{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;margin-top:9px;border:1px dashed #c8d9ce;border-radius:7px;color:#6a7f70;font-size:11px}.aw-dragging{background:#e0f2e5!important;border-color:#3d8d62!important}.aw-backdrop{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;background:#14291f88;backdrop-filter:blur(5px);padding:30px}.aw-dialog{width:min(1240px,100%);max-height:calc(100dvh - 60px);display:flex;flex-direction:column;border-radius:17px;background:#fff;box-shadow:0 22px 80px #07160d50;overflow:hidden;color:#2c4236}.aw-header{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:22px 28px 18px;border-bottom:1px solid #e6ece7;flex-shrink:0}.aw-title-wrap{display:flex;align-items:center;gap:15px}.aw-title-icon{width:48px;height:48px;display:grid;place-items:center;background:#edf5ef;border-radius:13px;color:#347759}.aw-eyebrow{font-size:9px;letter-spacing:2px;color:#8a9a8e}.aw-header h2{margin:4px 0 5px;font-size:21px;font-weight:650;letter-spacing:.2px}.aw-header p{margin:0;color:#8b978e;font-size:11px}.aw-icon-button{width:29px;height:29px;display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;border-radius:6px;color:#698171}.aw-icon-button:hover:enabled{background:#e6f0e8;color:#245d40}.aw-context{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 28px;background:#f6f9f6;color:#7d8c80;font-size:10px;border-bottom:1px solid #e6ece7}.aw-context strong{font-weight:500;color:#526c5b;padding-left:7px}.aw-body{margin:0;padding:0;min-width:0;min-height:0;overflow-y:auto;scrollbar-gutter:stable;flex:1}.aw-controls{margin:0;padding:0;min-width:0;border:0}.aw-import-panel{display:grid;grid-template-columns:235px 1fr;gap:24px;padding:20px 28px;border-bottom:1px solid #e3ebe4;background:#fdfefd}.aw-import-drop{min-height:168px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:7px;background:#f7faf7;border:1px dashed #bfcebf;border-radius:10px;color:#7c9381;padding:12px}.aw-import-drop strong{font-size:12px;color:#4a6952}.aw-import-drop>span{font-size:9px;max-width:200px;text-align:center;line-height:1.7}.aw-import-drop .aw-button{margin-top:3px;min-height:29px;padding:5px 11px;font-size:10px}.aw-batch{min-width:0}.aw-batch summary{font-size:12px;color:#49634e;cursor:pointer;margin:0 0 12px}.aw-batch summary span{font-size:10px;margin-left:12px;color:#91a094}.aw-metadata-grid{display:grid;grid-template-columns:1fr 1.35fr 1fr 1.1fr;gap:10px}.aw-metadata-grid label{display:block;min-width:0}.aw-metadata-grid label>span{display:block;font-size:10px;color:#7b8e7e;margin-bottom:5px}.aw-metadata-grid input,.aw-metadata-grid textarea{font-size:11px;padding:7px 8px;border-color:#dfe7df;border-radius:5px;line-height:1.5}.aw-metadata-grid textarea{min-height:49px}.aw-metadata-grid .aw-note-field{grid-column:1/-1}.aw-columns{display:grid;grid-template-columns:1.08fr 1fr;min-height:380px}.aw-assets,.aw-queue{min-width:0;padding:21px 26px 24px}.aw-assets{border-right:1px solid #e6ece7}.aw-section-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}.aw-section-heading h3{margin:0;font-size:14px;font-weight:650}.aw-section-heading h3>span{display:inline-block;min-width:20px;margin-left:4px;padding:2px 5px;border-radius:5px;background:#edf3ed;font-size:10px;text-align:center;color:#67846e}.aw-hint{font-size:10px;color:#9aa69c}.aw-search input{font-size:11px;padding:9px 11px;background:#f9fbf9;border-radius:6px}.aw-list-tools{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:10px 0 13px}.aw-list-tools select{width:auto;max-width:55%;font-size:10px;padding:6px 4px;background:#fff;border-radius:5px}.aw-checkbox{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:10px;color:#778d7d}.aw-checkbox input[type=checkbox]{width:13px;height:13px;padding:0;accent-color:#397853;cursor:pointer;margin:0}.aw-asset-list{max-height:250px;min-height:160px;overflow:auto;border:1px solid #e4ebe5;border-radius:8px;background:#fff}.aw-asset-row{display:flex;align-items:center;padding:8px 9px 8px 5px;border-bottom:1px solid #eaf0ea;gap:4px}.aw-asset-row:last-child{border-bottom:0}.aw-asset-row.aw-selected{background:#f0f6f0;box-shadow:inset 3px 0 #5a9367}.aw-asset-select{display:flex;align-items:center;gap:9px;min-width:0;flex:1;text-align:left;padding:3px 5px}.aw-file-icon{display:grid;place-items:center;flex-shrink:0;width:31px;height:36px;background:#eef3ee;border-radius:6px;color:#73917c}.aw-selected .aw-file-icon{background:#e3eee4;color:#45835a}.aw-asset-select>span:last-child{min-width:0}.aw-asset-select strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;font-size:11px;font-weight:600;color:#3c5943}.aw-asset-select small{display:block;color:#8c9c8f;font-size:9px;margin-top:4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.aw-detail{margin-top:16px;background:#f8faf7;border:1px solid #e4eae2;border-radius:8px;padding:13px}.aw-detail-heading{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:13px}.aw-detail-heading>div{min-width:0}.aw-detail h4{margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;font-weight:600}.aw-detail-heading p{margin:5px 0 0;color:#96a092;font-size:9px}.aw-small{min-height:27px;padding:4px 8px;font-size:10px}.aw-detail .aw-metadata-grid{grid-template-columns:1fr 1.4fr}.aw-detail .aw-metadata-grid textarea{min-height:58px}.aw-detail-actions{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:10px}.aw-text-button{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:#4c7e5b;padding:3px 0;white-space:nowrap}.aw-text-button:hover:enabled{text-decoration:underline}.aw-danger{color:#ab7669}.aw-detail-note{font-size:9px;color:#9b9d91;margin:7px 0 0}.aw-queue-intro{font-size:10px;color:#91a093;line-height:1.6;margin:0 0 16px}.aw-queue-list{min-height:223px;max-height:525px;overflow:auto;padding-right:3px}.aw-queue-row{padding:11px 12px;background:#fbfcfa;border:1px solid #e1e9df;border-radius:8px;margin-bottom:9px}.aw-queue-row.aw-skipped{background:#f5f5f3;border-style:dashed}.aw-skipped .aw-queue-title>strong{color:#9ba69b;text-decoration:line-through}.aw-queue-title{display:flex;align-items:center;gap:8px}.aw-queue-number{font-size:10px;color:#93a28f;font-variant-numeric:tabular-nums;margin-left:3px}.aw-queue-title>strong{font-size:11px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}.aw-queue-title>.aw-icon-button{height:23px;width:23px;color:#9caa9c}.aw-queue-controls{display:flex;align-items:center;gap:13px;padding-left:29px;margin-top:8px}.aw-queue-controls>label{display:flex;align-items:center;gap:5px;font-size:10px;color:#8a9a87;white-space:nowrap}.aw-queue-controls input{width:61px;padding:5px 6px;font-size:11px;border-radius:4px;background:#fff;border-color:#e2e8df;font-variant-numeric:tabular-nums}.aw-reorder{display:flex;margin-left:auto;gap:3px}.aw-reorder .aw-icon-button{width:23px;height:25px;border:1px solid #e2e9e0;background:#fff}.aw-queue-summary{display:flex;justify-content:space-between;gap:10px;padding:12px 0;margin-top:8px;border-top:1px solid #e5ece3;color:#82957d;font-size:10px}.aw-format-note{margin:5px 0 0;color:#9aa597;font-size:10px;line-height:1.7}.aw-empty{padding:42px 15px;display:flex;align-items:center;flex-direction:column;color:#bdcabe;text-align:center}.aw-empty>strong{font-weight:500;font-size:12px;color:#869c88;margin-top:12px}.aw-empty p{font-size:10px;line-height:1.8;color:#a0afa0;margin:6px 0 0}.aw-footer{border-top:1px solid #e2e9e1;padding:16px 27px;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-shrink:0;background:#fcfdfb}.aw-feedback{font-size:10px;color:#839680;min-width:0;flex:1}.aw-feedback>span{display:flex;align-items:center;gap:6px;line-height:1.7}.aw-footer-actions{display:flex;align-items:center;gap:8px}.aw-footer .aw-button{font-size:11px;padding:9px 12px}.aw-progress{width:min(280px,100%);height:4px;border-radius:3px;background:#e3ebe0;overflow:hidden;margin-bottom:7px}.aw-progress>span{display:block;height:100%;background:#599865;transition:width .2s}.aw-player{display:flex;align-items:center;gap:6px;margin-top:8px;max-width:100%}.aw-player>span{max-width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:9px}.aw-player audio{height:30px;width:220px;max-width:100%;min-width:120px}.aw-error{font-size:11px;color:#a55942;background:#fff3ed;padding:10px 16px;line-height:1.7;margin:0}.aw-error .aw-text-button{margin-left:12px;color:#9d4f36}.aw-launcher .aw-error{margin-top:10px;padding:8px;border-radius:6px;font-size:10px}.aw-error-text{color:#ad624b}.aw-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.aw-spin{animation:aw-spin 1s linear infinite}@keyframes aw-spin{to{transform:rotate(360deg)}}
+-@media(max-width:1050px){.aw-backdrop{padding:15px}.aw-dialog{max-height:calc(100dvh - 30px)}.aw-header{padding:18px 22px}.aw-import-panel{grid-template-columns:200px 1fr;gap:17px;padding:18px 21px}.aw-assets,.aw-queue{padding:18px}.aw-metadata-grid{grid-template-columns:1fr 1fr}.aw-import-drop{height:100%}.aw-batch summary span{display:block;margin:6px 0 0 14px}.aw-hint{display:none}.aw-list-tools{align-items:flex-start;flex-direction:column;gap:9px}.aw-list-tools select{max-width:100%;width:100%}.aw-queue-controls{padding-left:0;gap:8px}.aw-queue-controls input{width:53px}.aw-footer{padding:13px 20px;gap:10px}.aw-footer-actions{gap:5px}.aw-footer .aw-button{padding:8px;font-size:10px}.aw-player{flex-wrap:wrap}.aw-player>span{display:none}}
++.aw-dialog-dragging{outline:3px solid #3d8d62;outline-offset:-3px}.aw-dialog-dragging .aw-header{background:#eaf5ed}.aw-phase-tabs{display:flex;gap:4px;background:#eef3ed;border-radius:8px;padding:4px;margin-bottom:16px}.aw-phase-tabs>button{display:flex;align-items:center;justify-content:center;gap:7px;flex:1;min-height:35px;padding:8px 7px;border-radius:5px;font-size:11px;color:#81947e;white-space:nowrap}.aw-phase-tabs>button.aw-active{background:#fff;color:#2d6742;box-shadow:0 1px 4px #21462d15}.aw-phase-tabs>button>span{font-size:9px;min-width:15px;background:#e4ede2;border-radius:4px;padding:2px 4px}.aw-queue-rules{border-top:1px solid #e5ece1;padding-top:10px;margin-top:10px}.aw-rule-station{display:flex;align-items:center;gap:12px}.aw-rule-station>label:last-child,.aw-mismatch,.aw-speech-fields>label{display:flex;align-items:center;gap:7px;font-size:10px;color:#82927c;min-width:0}.aw-rule-station>label:last-child{flex:1;white-space:nowrap}.aw-rule-station input:not([type=checkbox]),.aw-queue-rules select,.aw-speech-fields input{min-width:0;background:#fff;border:1px solid #e0e8dc;border-radius:5px;padding:6px 7px;font-size:10px;color:#4d6652}.aw-rule-station input:not([type=checkbox]){width:100%}.aw-mismatch{justify-content:space-between;margin-top:9px}.aw-mismatch select{width:auto;max-width:70%}.aw-speech-fields{display:grid;grid-template-columns:minmax(0,1fr) 115px;gap:9px;margin-top:10px}.aw-speech-fields>label{align-items:flex-start;flex-direction:column;gap:5px}.aw-speech-fields input,.aw-speech-fields select{width:100%}.aw-speech-fields p{grid-column:1/-1;margin:0;font-size:9px;color:#8c9c85;line-height:1.8}.aw-queue-summary{flex-wrap:wrap;row-gap:7px}.aw-queue .aw-section-heading h3{font-size:12px}
++@media(max-width:1050px){.aw-backdrop{padding:15px}.aw-dialog{max-height:calc(100dvh - 30px)}.aw-header{padding:18px 22px}.aw-import-panel{grid-template-columns:200px 1fr;gap:17px;padding:18px 21px}.aw-assets,.aw-queue{padding:18px}.aw-metadata-grid{grid-template-columns:1fr 1fr}.aw-import-drop{height:100%}.aw-batch summary span{display:block;margin:6px 0 0 14px}.aw-hint{display:none}.aw-list-tools{align-items:flex-start;flex-direction:column;gap:9px}.aw-list-tools select{max-width:100%;width:100%}.aw-queue-controls{padding-left:0;gap:8px}.aw-queue-controls input{width:53px}.aw-footer{padding:13px 20px;gap:10px}.aw-footer-actions{gap:5px}.aw-footer .aw-button{padding:8px;font-size:10px}.aw-player{flex-wrap:wrap}.aw-player>span{display:none}.aw-rule-station{align-items:flex-start;flex-direction:column;gap:9px}.aw-rule-station>label:last-child{width:100%}.aw-phase-tabs>button{font-size:10px;padding:7px 3px;gap:4px}}
+ @media(max-width:700px){.aw-backdrop{padding:7px}.aw-dialog{max-height:calc(100dvh - 14px);border-radius:12px}.aw-header{padding:16px}.aw-header h2{font-size:17px}.aw-header p{font-size:10px}.aw-title-icon{height:40px;width:40px}.aw-context{padding:10px 16px;align-items:flex-start}.aw-context>span:first-child{max-width:75%;line-height:1.8}.aw-context strong{padding-left:0;display:block}.aw-context>span:last-child{white-space:nowrap}.aw-import-panel{grid-template-columns:1fr;padding:16px;gap:15px}.aw-import-drop{min-height:115px;flex-direction:row;flex-wrap:wrap;column-gap:10px}.aw-import-drop>span{width:100%;max-width:none;order:3}.aw-import-drop .aw-button{margin-left:auto}.aw-batch summary span{display:inline;margin-left:8px}.aw-columns{grid-template-columns:1fr}.aw-assets{border-right:0;border-bottom:1px solid #e3ebe1}.aw-list-tools{flex-direction:row;align-items:center}.aw-list-tools select{width:52%}.aw-queue-list{max-height:340px}.aw-queue-controls{padding-left:27px;gap:12px}.aw-footer{flex-wrap:wrap;padding:12px 16px}.aw-feedback{flex-basis:100%}.aw-footer-actions{justify-content:flex-end;width:100%}.aw-footer .aw-button{padding:9px 10px}.aw-player>span{display:block}.aw-player audio{width:230px}.aw-asset-list{max-height:255px}.aw-import-panel .aw-metadata-grid{grid-template-columns:1fr 1fr}}
+--- before/src/App.tsx
++++ after/src/App.tsx
+@@ -6,10 +6,12 @@
+ import { getScreenSize, renderScreen } from './renderer';
+ import { exportVideo } from './export';
+ import { advancePlayback, playbackPosition } from './playback';
+ import { createVideoSource } from './video';
+ import { AudioWorkbench } from './AudioWorkbench';
++import { renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
++import { useQueueAudio, type AppliedQueueAudio } from './use-queue-audio';
+ 
+ const STORAGE_KEY = 'sh-pis-studio-v1';
+ const PREFERENCES_REVISION_KEY = 'sh-pis-controls-revision';
+ function initialState() { try { const stored=parseProject(localStorage.getItem(STORAGE_KEY) || '');return localStorage.getItem(PREFERENCES_REVISION_KEY)==='3' ? stored : {...stored,speed:500,arrowPosition:'right' as const}; } catch { return DEFAULT_STATE; } }
+ function saveBlob(blob: Blob, name: string) {
+@@ -42,27 +44,35 @@
+   const [tab, setTab] = useState<'scene' | 'animation' | 'sound'>('scene');
+   const [playing, setPlaying] = useState(false); const [time, setTime] = useState(0); const timeRef = useRef(0);
+   const [focus, setFocus] = useState<ScreenScope | null>(null); const [showSources, setShowSources] = useState(false);
+   const [exportOpen, setExportOpen] = useState(false); const [scope, setScope] = useState<ScreenScope>('all');
+   const [progress, setProgress] = useState<number | null>(null); const [exportStage, setExportStage] = useState('');
+-  const [audioFile, setAudioFile] = useState<File | null>(null); const [notice, setNotice] = useState('');
++  const [audioFile, setAudioFile] = useState<File | null>(null);
++  const [appliedQueue,setAppliedQueue]=useState<AppliedQueueAudio|null>(null); const [notice, setNotice] = useState('');
+   const [videoFile,setVideoFile] = useState<File|null>(null); const [video,setVideo] = useState<HTMLVideoElement|null>(null);
+   const [inspector, setInspector] = useState(true); const [advanced, setAdvanced] = useState(false);
+   const [sidebarWidth,setSidebarWidth]=useState<number|undefined>(()=>{try{const value=Number(localStorage.getItem('sh-pis-sidebar-width'));return value>=260&&value<=600?value:undefined;}catch{return undefined;}});
+   const resizeRef=useRef<{x:number;width:number}|null>(null);
+   const [backend, setBackend] = useState(false); const abortRef = useRef<AbortController | null>(null);
+   const projectInput = useRef<HTMLInputElement>(null); const audioInput = useRef<HTMLInputElement>(null); const audioRef = useRef<HTMLAudioElement | null>(null);
+   const videoInput = useRef<HTMLInputElement>(null);
+   const preset = getPreset(state.presetId); const line = getLine(preset.line);
++  const messageParts=buildMessageParts(state);
++  const queueContext:AudioQueueContext={phase:state.phase,station:state.nextStation,stationEn:state.nextStationEn,messageZh:messageParts.chinese,messageEn:messageParts.english};
++  const queueAudio=useQueueAudio(appliedQueue,queueContext);
++  const activeAudioFile=appliedQueue?queueAudio.file:audioFile;
++  const phaseQueueName=state.phase==='arriving'?'到站播报队列':'预备播报队列';
+   const routeStations=getRouteStations(state);
+   const stationOptions=[...new Map((line.branches?.flatMap(b=>b.stations)??line.stations).map(s=>[s.zh,s])).values()];
+   const adjacent=getAdjacentStations(state);
+   const customNeighbors=state.neighborMode==='custom'||!routeStations.some(s=>s.zh===state.nextStation.trim());
+   const position = playbackPosition(time,state.duration,state.loop);
+   const update = (patch: Partial<StudioState>) => setState(s => ({ ...s, ...patch }));
+   const tell = (message: string) => setNotice(message);
+   const limitSidebar=(value:number)=>Math.max(260,Math.min(600,window.innerWidth-360,value));
++
++  useEffect(()=>{if(appliedQueue)seek(0);},[appliedQueue,state.phase,state.nextStation]);
+ 
+   useEffect(()=>{try{if(sidebarWidth===undefined)localStorage.removeItem('sh-pis-sidebar-width');else localStorage.setItem('sh-pis-sidebar-width',String(sidebarWidth));}catch{/* Layout remains usable when browser storage is unavailable. */}},[sidebarWidth]);
+ 
+   useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(state));localStorage.setItem(PREFERENCES_REVISION_KEY,'3'); }, [state]);
+   useEffect(() => { fetch('/api/health').then(r => r.json()).then(r => setBackend(Boolean(r.ffmpeg))).catch(() => setBackend(false)); }, []);
+@@ -87,11 +97,11 @@
+       }
+       if (now - lastDraw > 32) { setTime(timeRef.current); lastDraw = now; }
+       raf = requestAnimationFrame(tick);
+     };
+     raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
+-  }, [playing, state.duration, state.loop,state.sound,audioFile]);
++  }, [playing, state.duration, state.loop,state.sound,activeAudioFile]);
+   useEffect(() => {
+     if (!state.loop && timeRef.current > state.duration) seek(state.duration);
+   }, [state.duration,state.loop]);
+   useEffect(() => {
+     const controller = new AbortController(); let source:{element:HTMLVideoElement;dispose:()=>void}|undefined;
+@@ -107,35 +117,36 @@
+     video.muted = true;video.loop = true;
+     if (video.duration > 0) video.currentTime = timeRef.current % video.duration;
+     if (playing) void video.play().catch(() => tell('占位视频播放失败，请尝试导入 MP4。')); else video.pause();
+   },[video,playing]);
+   useEffect(() => {
+-    if (!audioFile) { audioRef.current = null; return; }
+-    const url = URL.createObjectURL(audioFile); const audio = new Audio(url); audioRef.current = audio;
++    if (!activeAudioFile) { audioRef.current = null; return; }
++    const url = URL.createObjectURL(activeAudioFile); const audio = new Audio(url); audioRef.current = audio;
+     return () => { audio.pause(); audio.src = ''; URL.revokeObjectURL(url); if (audioRef.current === audio) audioRef.current = null; };
+-  }, [audioFile]);
++  }, [activeAudioFile]);
+   useEffect(() => {
+     const audio = audioRef.current;
+     if (audio) {
+       audio.volume = state.volume;
+       audio.loop = state.loop;
+       if (playing && state.sound) { audio.currentTime = audio.duration > 0 && state.loop ? timeRef.current % audio.duration : timeRef.current; void audio.play().catch(() => tell('音频无法播放，请尝试 MP3 或 WAV 文件。')); } else audio.pause();
+     }
+-  }, [playing, state.sound, state.volume, state.loop, audioFile]);
+-  useEffect(() => {
+-    if (playing && state.sound && !audioFile) previewVoice();
++  }, [playing, state.sound, state.volume, state.loop, activeAudioFile]);
++  useEffect(() => {
++    if (playing && state.sound && !activeAudioFile && !appliedQueue) previewVoice();
+     else window.speechSynthesis?.cancel();
+-  }, [playing, state.sound, audioFile]);
++  }, [playing, state.sound, activeAudioFile, appliedQueue]);
+   useEffect(() => { return () => { abortRef.current?.abort(); window.speechSynthesis?.cancel(); }; }, []);
+   useEffect(() => {
+     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') { setFocus(null); setShowSources(false); if (!abortRef.current) setExportOpen(false); } };
+     document.addEventListener('keydown', handler); return () => document.removeEventListener('keydown', handler);
+   }, []);
+ 
+   function seek(value: number) { timeRef.current = value; setTime(value); const audio = audioRef.current; if (audio) audio.currentTime = audio.duration > 0 && state.loop ? value % audio.duration : value; if (video && video.duration > 0) video.currentTime = value % video.duration; }
+   function previewVoice() {
+-    if (audioFile && audioRef.current) { audioRef.current.currentTime = 0; audioRef.current.volume = state.volume; void audioRef.current.play().catch(() => tell('音源解码失败，请尝试 MP3 或 WAV。')); return; }
++    if (activeAudioFile && audioRef.current) { audioRef.current.currentTime = 0; audioRef.current.volume = state.volume; void audioRef.current.play().catch(() => tell('音源解码失败，请尝试 MP3 或 WAV。')); return; }
++    if(appliedQueue){tell(queueAudio.status==='error'?queueAudio.error:queueAudio.status==='preparing'?'正在准备当前场景队列，请稍候。':'当前阶段无可用片段，队列保持静音。');return;}
+     if (!window.speechSynthesis) { tell('当前浏览器不支持系统语音，请导入音源。'); return; }
+     window.speechSynthesis.cancel();
+     const parts = buildMessageParts(state);
+     const chinese = new SpeechSynthesisUtterance(parts.chinese);
+     chinese.lang = 'zh-CN'; chinese.rate = .9; chinese.volume = state.volume;
+@@ -174,17 +185,19 @@
+     if(match)return `${value.match(/^\s*/)?.[0]??''}${match.en}${value.match(/\s*$/)?.[0]??''}`;
+     return stationOptions.some(s=>s.zh===oldName.trim())?'':undefined;
+   }
+   async function loadProject(file?: File) {
+     if (!file) return;
+-    try { if (file.size > 100_000) throw new Error('项目文件过大。'); const next = parseProject(await file.text()); setPlaying(false); setState(next); seek(0); setAudioFile(null);setVideoFile(null); tell('项目已载入；自定义音源和视频请重新选择。'); } catch (err) { tell(err instanceof Error ? err.message : '项目读取失败'); }
++    try { if (file.size > 100_000) throw new Error('项目文件过大。'); const next = parseProject(await file.text()); setPlaying(false); setState(next); seek(0); setAudioFile(null);setAppliedQueue(null);setVideoFile(null); tell('项目已载入；自定义音源和视频请重新选择。'); } catch (err) { tell(err instanceof Error ? err.message : '项目读取失败'); }
+   }
+   async function doExport() {
+     setPlaying(false); window.speechSynthesis?.cancel(); audioRef.current?.pause();
+     const controller = new AbortController(); abortRef.current = controller; setProgress(0);
+     try {
+-      const blob = await exportVideo({ state: { ...state }, scope, audioFile, videoFile, signal: controller.signal, onProgress: (value, stage) => { setProgress(value); setExportStage(stage); } });
++      let exportAudio=activeAudioFile;
++      if(appliedQueue&&state.sound){setExportStage('正在准备当前场景音源');exportAudio=resolveAudioQueue(appliedQueue.library.queue,queueContext).length?await renderAudioQueue(appliedQueue.library.assets,appliedQueue.library.queue,controller.signal,undefined,queueContext):null;}
++      const blob = await exportVideo({ state: { ...state }, scope, audioFile:exportAudio, videoFile, signal: controller.signal, onProgress: (value, stage) => { setProgress(value); setExportStage(stage); } });
+       saveBlob(blob, `上海地铁-${state.presetId}-${state.nextStation.replace(/[\\/:*?"<>|]/g,'')}-${scope}.mp4`);
+       tell('MP4 已生成并开始下载'); setExportOpen(false);
+     } catch (err) { tell(controller.signal.aborted ? '已取消导出' : err instanceof Error ? err.message : '导出失败'); }
+     finally { setProgress(null); abortRef.current = null; }
+   }
+@@ -269,17 +282,18 @@
+           </>}
+           {tab === 'sound' && <>
+             <div className="section-title"><AudioLines size={17}/><h3>播报与音源</h3></div>
+             <div className="setting-row"><span>开启声音<small>播放时联动播报</small></span><Toggle checked={state.sound} label="开启声音" onChange={() => update({sound:!state.sound})}/></div>
+             <Field label={`音量 · ${Math.round(state.volume * 100)}%`}><input aria-label="音量" type="range" min={0} max={1} step={.05} value={state.volume} onChange={e => update({volume:+e.target.value})}/></Field>
+-            <button className="audio-drop" onClick={() => audioInput.current?.click()}><FileUp size={24}/><strong>{audioFile ? audioFile.name : '导入实车播报音源'}</strong><span>MP3 / WAV / M4A / OGG · 最大 100 MB</span></button>
+-            {audioFile && <button className="text-button remove-audio" onClick={() => {setAudioFile(null); tell('已移除音源');}}><X size={14}/>移除音源</button>}
+-            <button className="button secondary full-width" onClick={previewVoice}><Headphones size={16}/>{audioFile ? '试听导入音源' : '试听系统语音'}</button>
+-
++            <button className="audio-drop" onClick={() => audioInput.current?.click()}><FileUp size={24}/><strong>{appliedQueue?'已使用分阶段播报队列':audioFile ? audioFile.name : '导入实车播报音源'}</strong><span>MP3 / WAV / M4A / OGG · 最大 100 MB</span></button>
++            {(audioFile||appliedQueue) && <button className="text-button remove-audio" onClick={() => {setAudioFile(null);setAppliedQueue(null); tell('已移除音源');}}><X size={14}/>移除音源</button>}
++            <button className="button secondary full-width" onClick={previewVoice}><Headphones size={16}/>{appliedQueue?'试听当前队列':audioFile ? '试听导入音源' : '试听系统语音'}</button>
++
++            {appliedQueue&&<p data-testid="queue-audio-status" className="inline-note" role="status">{phaseQueueName} · {queueAudio.status==='preparing'?'正在准备音源…':queueAudio.status==='empty'?'无可用片段，保持静音':queueAudio.status==='error'?queueAudio.error:'已就绪，随报站阶段与站点自动切换'}</p>}
+             <div className="preset-note sound-note"><Info size={16}/><p>首版未附上海地铁原车录音。系统合成语音仅供试听；导入实录并开启声音后，音频可随 MP4 一起导出。<br/>项目文件只保存参数，请保留音源和视频原文件。</p></div>
+           </>}
+-          <div hidden={tab!=='sound'}><AudioWorkbench line={line.id} presetId={preset.id} onApply={file=>{setAudioFile(file);update({sound:true});tell('语音队列已应用，播放和MP4导出将使用拼接音源。');}} onNotice={tell}/></div>
++          <div hidden={tab!=='sound'}><AudioWorkbench line={line.id} presetId={preset.id} context={queueContext} onApply={(file:File|null,library:AudioLibraryState)=>{setAppliedQueue({library,context:queueContext,file});setAudioFile(null);seek(0);update({sound:true});tell('两阶段队列已应用，播放和MP4随当前场景自动选择。');}} onNotice={tell}/></div>
+         </div>
+         <div className="sidebar-footer"><span className="status-dot"/>本地工作区<span>无需登录 · 离线编辑</span></div>
+       </aside>
+ 
+       <main className="main-panel">
+@@ -291,20 +305,20 @@
+             <section className="preview-card"><div className="card-heading"><div><span className="screen-number">02</span><h3>车厢连接处上方</h3><span className="hardware-tag">{preset.gangwayDisplay === 'none' ? '早期未配置' : preset.gangwayDisplay === 'unverified' ? 'LED 示意 · 硬件待核' : preset.ledProfile==='modern-single'?'黑玻璃 · 红色单行':preset.ledProfile==='modern-dual'?(['09A03','09A04'].includes(preset.id)?'黑玻璃 · 橙色双行':'黑玻璃 · 红色双行'):preset.ledProfile==='large-dual'?'24行点阵 · 琥珀色双行':isLegacyLine6(state) ? '黄色点阵 · 绿箭头' : '圆点阵 LED'}</span></div><button className="icon-button" aria-label="放大连接处屏幕" onClick={() => setFocus('gangway')}><Expand size={15}/></button></div><div className="screen-stage gangway-stage"><Screen state={state} time={time} scope="gangway" video={video}/></div><div className="card-caption"><span className="caption-dot amber"/>中英文连续滚动<span>{state.speed} px/s</span></div></section>
+             <section className="preview-card tv-card"><div className="card-heading"><div><span className="screen-number">03</span><h3>车门旁电视</h3><span className="hardware-tag">{isLegacyLine6(state) ? 'LCD · 实拍参考' : 'LCD · 共享模板'}</span></div><button className="icon-button" aria-label="放大电视屏幕" onClick={() => setFocus('tv')}><Expand size={15}/></button></div><div className="tv-content"><div className="screen-stage tv-stage"><Screen state={state} time={time} scope="tv" video={video}/></div><div className="tv-description"><span className="tiny-label">ON-BOARD DISPLAY</span><h4>下一站的城市风景</h4><p>左侧视频、右侧可编辑站名，底部白底黑字提示；可替换自己的视频。</p><div><span style={{ background:line.color }}>{line.id}</span><strong>{state.nextStation || '自定义车站'}</strong><ArrowRight size={14}/></div><small>{state.nextStationEn}</small><button className="text-button replace-video" onClick={() => videoInput.current?.click()}><FileUp size={12}/>替换电视视频</button><button className="text-button" onClick={() => setFocus('tv')}>单独查看电视屏幕<Maximize2 size={12}/></button></div></div></section>
+             <section className="preview-card back-to-back-card"><div className="card-heading"><div><span className="screen-number">04</span><h3>立柱背靠背显示屏</h3><span className="hardware-tag">{preset.backToBackDisplay==='present'?'双面 LED · 实拍参考':'双面 LED · 可选模拟'}</span></div><button className="icon-button" aria-label="放大背靠背屏幕" onClick={()=>setFocus('backToBack')}><Expand size={15}/></button></div><div className="screen-stage back-to-back-stage">{state.backToBackEnabled!==false?<Screen state={state} time={time} scope="backToBack"/>:<div className="disabled-screen"><p>背靠背屏已关闭</p><button className="button secondary" onClick={()=>update({backToBackEnabled:true})}>开启背靠背屏</button></div>}</div><div className="card-caption"><span className="caption-dot"/>{preset.backToBackDisplay==='present'?'按用户参考模拟双面外壳，屏幕内容同步报站':'独立双面屏模拟；该车型的实际安装情况仍待核验'}<span>可放大 · 可导出</span></div></section>
+             <div className="approximation-note"><Info size={13}/><span>屏幕外观按用户实拍及资料分型；未经核验的字库、改造版本和可选模块继续标明示意。</span></div>
+           </div>
+-          {inspector && <aside className="inspector"><div className="inspector-heading"><Radio size={16}/><h3>场景信息</h3></div><div className="train-illustration"><div className="mini-train" style={{'--line-color':line.color} as React.CSSProperties}><div className="train-windows"><i/><i/><i/><i/></div><div className="train-stripe"/><div className="train-wheels"><i/><i/></div></div><div className="track"/></div><div className="inspector-train"><span className="line-pill" style={{background:line.color}}>{line.name}</span><h2>{preset.id}</h2><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'}</p><small className="train-alias">{preset.alias}</small></div><dl className="info-list"><div><dt>行车方向</dt><dd>{state.direction}</dd></div><div><dt>{state.phase==='arriving'?'到站':'下一站'}</dt><dd>{state.nextStation || '—'}</dd></div><div><dt>开门方向</dt><dd>{state.doorSide === 'right' ? '右侧' : '左侧'}{state.doorSide === 'right' ? <ArrowRight size={12}/> : <ArrowLeft size={12}/>}</dd></div><div><dt>动画时长</dt><dd>{state.duration} 秒</dd></div><div><dt>音源</dt><dd>{!state.sound ? '已静音' : audioFile ? '导入音源' : '系统语音试听'}</dd></div></dl><div className="inspector-divider"/><span className="tiny-label">当前滚动文案</span><p className="message-preview">{buildMessage(state)}</p><button className="inspector-link" onClick={() => {setTab('scene'); setAdvanced(true);}}>编辑完整文案<ChevronRight size={13}/></button><div className="fidelity-label"><span/>雏形模拟<span>{preset.gangwayDisplay === 'none' ? 'EARLY · NO LED' : preset.gangwayDisplay === 'unverified' ? 'PIS · UNVERIFIED' : preset.style === 'paper' ? 'PAPER + LED' : preset.style === 'dots' ? 'DOT + LED' : 'LCD + LED'}</span></div></aside>}
++          {inspector && <aside className="inspector"><div className="inspector-heading"><Radio size={16}/><h3>场景信息</h3></div><div className="train-illustration"><div className="mini-train" style={{'--line-color':line.color} as React.CSSProperties}><div className="train-windows"><i/><i/><i/><i/></div><div className="train-stripe"/><div className="train-wheels"><i/><i/></div></div><div className="track"/></div><div className="inspector-train"><span className="line-pill" style={{background:line.color}}>{line.name}</span><h2>{preset.id}</h2><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'}</p><small className="train-alias">{preset.alias}</small></div><dl className="info-list"><div><dt>行车方向</dt><dd>{state.direction}</dd></div><div><dt>{state.phase==='arriving'?'到站':'下一站'}</dt><dd>{state.nextStation || '—'}</dd></div><div><dt>开门方向</dt><dd>{state.doorSide === 'right' ? '右侧' : '左侧'}{state.doorSide === 'right' ? <ArrowRight size={12}/> : <ArrowLeft size={12}/>}</dd></div><div><dt>动画时长</dt><dd>{state.duration} 秒</dd></div><div><dt>音源</dt><dd>{!state.sound ? '已静音' : appliedQueue ? phaseQueueName : audioFile ? '导入音源' : '系统语音试听'}</dd></div></dl><div className="inspector-divider"/><span className="tiny-label">当前滚动文案</span><p className="message-preview">{buildMessage(state)}</p><button className="inspector-link" onClick={() => {setTab('scene'); setAdvanced(true);}}>编辑完整文案<ChevronRight size={13}/></button><div className="fidelity-label"><span/>雏形模拟<span>{preset.gangwayDisplay === 'none' ? 'EARLY · NO LED' : preset.gangwayDisplay === 'unverified' ? 'PIS · UNVERIFIED' : preset.style === 'paper' ? 'PAPER + LED' : preset.style === 'dots' ? 'DOT + LED' : 'LCD + LED'}</span></div></aside>}
+         </div>
+         <footer className="transport"><div className="playback-buttons"><button className="icon-button" aria-label="从头播放" onClick={() => seek(0)}><RotateCcw size={17}/></button><button className="play-button" aria-label={playing ? '暂停' : '播放'} onClick={togglePlay}>{playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className={`icon-button ${state.loop ? 'active' : ''}`} aria-label="切换循环播放" title="循环播放" onClick={() => update({loop:!state.loop})}><RotateCcw size={16}/></button></div><span className="timecode">{formatTime(position)}<small> / {formatTime(state.duration)}</small></span><div className="timeline"><input aria-label="播放进度" type="range" min={0} max={state.duration} step={.01} value={position} onChange={e => seek(+e.target.value)} style={{'--progress':`${position/state.duration*100}%`} as React.CSSProperties}/><div><span>00:00</span><span>{formatTime(state.duration / 2)}</span><span>{formatTime(state.duration)}</span></div></div><button className="icon-button sound-control" aria-label={state.sound ? '关闭声音' : '开启声音'} onClick={() => update({sound:!state.sound})}>{state.sound ? <Volume2 size={19}/> : <VolumeX size={19}/>}</button><span className="fps-label">30 FPS</span></footer>
+         <div className="bottom-line"><span>SHANGHAI METRO PIS STUDIO</span><button onClick={() => setShowSources(true)}><CircleHelp size={12}/>使用说明与资料</button><span>每一站，都有自己的故事。</span></div>
+       </main>
+     </div>
+     <input type="file" accept=".json,application/json" ref={projectInput} hidden onChange={e => {void loadProject(e.target.files?.[0]); e.target.value='';}}/>
+-    <input type="file" accept="audio/*" ref={audioInput} hidden onChange={e => { const file=e.target.files?.[0]; if (file) { if (file.size > 100*1024*1024) tell('音源文件不能超过 100 MB'); else { setAudioFile(file); update({sound:true}); tell('音源已导入，播放前可先试听。'); } } e.target.value=''; }}/>
++    <input type="file" accept="audio/*" ref={audioInput} hidden onChange={e => { const file=e.target.files?.[0]; if (file) { if (file.size > 100*1024*1024) tell('音源文件不能超过 100 MB'); else { setAppliedQueue(null);setAudioFile(file); update({sound:true}); tell('音源已导入，播放前可先试听。'); } } e.target.value=''; }}/>
+     <input type="file" accept="video/*" ref={videoInput} hidden onChange={e => {const file=e.target.files?.[0];if (file) {if (file.size > 100*1024*1024) tell('视频文件不能超过 100 MB'); else {setVideoFile(file);tell('已选择电视视频，加载后可播放；节目声音不会混入报站音轨。');}}e.target.value='';}}/>
+     {notice && <div className="toast" role="status"><Info size={17}/>{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={15}/></button></div>}
+     {focus && <div className="modal-backdrop" onClick={() => setFocus(null)}><section role="dialog" aria-modal="true" aria-label="单屏放大" className="focus-modal" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">FOCUSED PREVIEW</span><h2>{scopeNames[focus]}</h2></div><button className="icon-button" aria-label="关闭放大" onClick={() => setFocus(null)}><X size={20}/></button></div><Screen state={state} time={time} scope={focus} video={video}/><div className="focus-footer"><button className="button secondary" onClick={togglePlay}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? '暂停' : '播放'}</button><span>{formatTime(position)} / {formatTime(state.duration)}</span><button className="button primary" onClick={() => {setScope(focus); setFocus(null); setExportOpen(true);}}><Download size={15}/>导出此屏幕</button></div></section></div>}
+-    {exportOpen && <div className="modal-backdrop"><section role="dialog" aria-modal="true" aria-label="导出视频" className="export-modal"><div className="modal-heading"><div><span className="tiny-label">TAKE YOUR SCENE WITH YOU</span><h2>导出你的报站动画</h2></div><button className="icon-button" aria-label="关闭导出" onClick={() => {if (progress === null) setExportOpen(false);}} disabled={progress !== null}><X size={20}/></button></div><div className="export-mini"><Screen state={state} time={time} scope={scope} video={video}/></div><Field label="导出画面"><select aria-label="导出画面" disabled={progress !== null} value={scope} onChange={e => setScope(e.target.value as ScreenScope)}>{Object.entries(scopeNames).map(([key,name]) => <option value={key} key={key}>{name}</option>)}</select></Field><div className="export-facts"><span>MP4 · H.264</span><span>{getScreenSize(scope,state).width} × {getScreenSize(scope,state).height}</span><span>{state.duration} 秒 · 30 FPS</span></div><p className="export-note">{state.sound && audioFile ? `包含音频：${audioFile.name}` : '导出为无声视频。需要实车播报时，请在声音设置中导入音源并开启声音。'}<br/>按设定时长实时录制，请保持页面在前台。</p>{!backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}{progress !== null && <div className="export-progress"><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}<div className="modal-actions"><button className="button secondary" onClick={() => {if (progress !== null) abortRef.current?.abort(); else setExportOpen(false);}}>{progress === null ? '再调一调' : '取消导出'}</button><button className="button primary" disabled={progress !== null} onClick={() => void doExport()}><Download size={16}/>{progress !== null ? '正在生成…' : '生成 MP4'}</button></div></section></div>}
++    {exportOpen && <div className="modal-backdrop"><section role="dialog" aria-modal="true" aria-label="导出视频" className="export-modal"><div className="modal-heading"><div><span className="tiny-label">TAKE YOUR SCENE WITH YOU</span><h2>导出你的报站动画</h2></div><button className="icon-button" aria-label="关闭导出" onClick={() => {if (progress === null) setExportOpen(false);}} disabled={progress !== null}><X size={20}/></button></div><div className="export-mini"><Screen state={state} time={time} scope={scope} video={video}/></div><Field label="导出画面"><select aria-label="导出画面" disabled={progress !== null} value={scope} onChange={e => setScope(e.target.value as ScreenScope)}>{Object.entries(scopeNames).map(([key,name]) => <option value={key} key={key}>{name}</option>)}</select></Field><div className="export-facts"><span>MP4 · H.264</span><span>{getScreenSize(scope,state).width} × {getScreenSize(scope,state).height}</span><span>{state.duration} 秒 · 30 FPS</span></div><p className="export-note">{state.sound&&appliedQueue?`${phaseQueueName} · ${activeAudioFile?`包含音频：${activeAudioFile.name}`:queueAudio.status==='empty'?'无可用片段，静音导出':'导出前会准备当前站音源（含系统替代语音）'}`:state.sound && activeAudioFile ? `包含音频：${activeAudioFile.name}` : '导出为无声视频。需要实车播报时，请在声音设置中导入音源并开启声音。'}<br/>按设定时长实时录制，请保持页面在前台。</p>{!backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}{progress !== null && <div className="export-progress"><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}<div className="modal-actions"><button className="button secondary" onClick={() => {if (progress !== null) abortRef.current?.abort(); else setExportOpen(false);}}>{progress === null ? '再调一调' : '取消导出'}</button><button className="button primary" disabled={progress !== null} onClick={() => void doExport()}><Download size={16}/>{progress !== null ? '正在生成…' : '生成 MP4'}</button></div></section></div>}
+     {showSources && <div className="modal-backdrop" onClick={() => setShowSources(false)}><section className="sources-modal" role="dialog" aria-modal="true" aria-label="车型资料与使用说明" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">REFERENCE LIBRARY</span><h2>车型资料与使用说明</h2></div><button className="icon-button" aria-label="关闭资料" onClick={() => setShowSources(false)}><X size={20}/></button></div><div className="sources-body"><p>这是可以继续迭代的雏形。屏幕结构以公开资料为参考，06C02/03 的黄色细点阵、绿色向下箭头和左视频右白底站名版式，已根据你提供的两张实拍校正。本轮已将其他车型的电视同步为用户指定共享模板；车型设备差异和逐帧时序按核验记录区分，不能据共享模板声称全车队实车版式一致。</p><h3>当前车型 · {preset.id}</h3><p>{preset.description}</p><a href={preset.source} target="_blank" rel="noreferrer">打开 {line.name} 车辆资料 ↗</a><p className="source-confidence">{preset.fidelity}</p><h3>车型别称</h3><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'} · {preset.nicknameStatus==='verified'?'制造商或运营方曾采用':preset.nicknameStatus==='community'?'民间常用称呼':'待核实'}</p><p>{TRAIN_NICKNAMES[preset.id]?.note}</p>{preset.nicknameSource&&<a href={preset.nicknameSource} target="_blank" rel="noreferrer">查看本车型别称来源 ↗</a>}<h3>6 号线的四种差异</h3><ul><li>06C01：早期不设车内 LED 或闪灯线路图。</li><li>06C02：纸质线路图，贯通道细笔画黄色点阵和绿色向下箭头。</li><li>06C03：单点闪灯线路图，贯通道黄色 LED。</li><li>06C04：LCD 动态线路图，黑玻璃内红色双行LED、绿色水平箭头，另有立柱背靠背屏。</li></ul><p><a href="https://2427junction.com/chinashanghai06.html" target="_blank" rel="noreferrer">AC14 车内实拍参考 ↗</a> · <a href="https://jtw.sh.gov.cn/xydt/20211022/c097055c569547889c743e9a944f29e9.html" target="_blank" rel="noreferrer">上海交委：移动电视新增报站文字 ↗</a></p><h3>18号线最新站序</h3><p>政府2026年1月19日资料确认北端为康文路，新增通南路、长江西路、爱辉路、呼兰路、康文路五站，当前预设采用31座已运营站。江杨南路不纳入该次已开通站序。</p><p><a href="https://www.shanghai.gov.cn/nw17239/20260119/3d0f7925181544e589f8894a94b787f7.html" target="_blank" rel="noreferrer">政府线路说明 ↗</a> · <a href="https://touch.shio.gov.cn/jsp/zfxw_detail.jsp?id=20251229191716154" target="_blank" rel="noreferrer">市新闻办英文站名 ↗</a></p><h3>使用方式</h3><ol><li>选线路和车型，输入下一站；已收录站名会自动补全英语。</li><li>动画中调节速度、时长与箭头位置，点击每个屏幕右上角放大。</li><li>声音页可导入实录；系统语音仅供试听，不会进入视频。</li><li>导出整组或单屏 MP4。导出期间保持浏览器在前台。</li><li>参数自动保存在此浏览器；“保存项目”可下载 JSON。音源与自定义视频不包含在项目文件中。</li></ol><h3>车型目录</h3><p>06C02/03采用用户实拍参考，其他车型的电视采用同一共享模板；右侧站名按当前参数完整显示，不复现拍摄刷新造成的缺字。普通单行版式按屏幕宽度分隔语言；双行中英文同px/s、各自自然循环，所有车型可在动画页选择四种文字模式。箭头支持车型默认、常亮、闪烁、关闭，亮灭时长可分别设置；09A03/04按新图采用橙色双行和绿色常亮箭头。以下为首版提供按钮的车型，部分采用通用示意。逐车型核验记录见项目 docs/pis-audit-lines-1-9.md、docs/pis-audit-lines-10-18.md；不等同于全量现役清单。1—18号线已补全基础运营站表，5、10、11号线可选择支线路径；4号线单独选择内外圈和是否显示终点。历史版本英文拼写及实时运营时刻不在站表范围。</p><div className="source-preset-list">{PRESETS.map(p => <button key={p.id} className={p.id === preset.id ? 'selected' : ''} onClick={() => {changePreset(p.id); setShowSources(false);}}>{p.id}</button>)}</div></div></section></div>}
+   </div>;
+ }
+--- before/src/use-queue-audio.ts
++++ after/src/use-queue-audio.ts
+@@ -0,0 +1,33 @@
++import {useEffect,useState} from 'react';
++import {renderAudioQueue,resolveAudioQueue,type AudioLibraryState,type AudioQueueContext} from './audio-library';
++
++export interface AppliedQueueAudio {
++  library:AudioLibraryState;
++  context:AudioQueueContext;
++  file:File|null;
++}
++type Status='idle'|'preparing'|'ready'|'empty'|'error';
++type Result={applied:AppliedQueueAudio;key:string;file:File|null;status:Status;error:string};
++
++/** A result belongs to one immutable applied snapshot and scene. Old scenes never leak audio. */
++export function useQueueAudio(applied:AppliedQueueAudio|null,context:AudioQueueContext){
++  const key=JSON.stringify(context);
++  const [result,setResult]=useState<Result|null>(null);
++  const seed=applied&&JSON.stringify(applied.context)===key;
++  const empty=applied&&!resolveAudioQueue(applied.library.queue,context).length;
++  useEffect(()=>{
++    if(!applied||seed||empty)return;
++    const controller=new AbortController();
++    renderAudioQueue(applied.library.assets,applied.library.queue,controller.signal,undefined,context).then(file=>{
++      if(!controller.signal.aborted)setResult({applied,key,file,status:'ready',error:''});
++    }).catch(error=>{
++      if(!controller.signal.aborted)setResult({applied,key,file:null,status:'error',error:error instanceof Error?error.message:'队列音源生成失败。'});
++    });
++    return()=>controller.abort();
++  },[applied,key,seed,empty]);
++  if(!applied)return{file:null,status:'idle' as Status,error:''};
++  if(empty)return{file:null,status:'empty' as Status,error:''};
++  if(seed)return{file:applied.file,status:applied.file?'ready' as Status:'empty' as Status,error:''};
++  if(result?.applied===applied&&result.key===key)return result;
++  return{file:null,status:'preparing' as Status,error:''};
++}
+--- before/server/index.mjs
++++ after/server/index.mjs
+@@ -4,10 +4,11 @@
+ import { mkdtemp, open, rm, stat } from 'node:fs/promises';
+ import { tmpdir } from 'node:os';
+ import { dirname, join, resolve } from 'node:path';
+ import { pipeline } from 'node:stream/promises';
+ import { fileURLToPath } from 'node:url';
++import { installSpeechRoutes } from './speech.mjs';
+ 
+ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+ const uploadLimit = 200 * 1024 * 1024;
+ 
+ class ExportError extends Error {
+@@ -128,10 +129,12 @@
+   ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg',
+   tempRoot = tmpdir(),
+   maxUploadBytes = uploadLimit,
+   timeoutMs = 180000,
+   maxConcurrent = 2,
++  speechSynthesize,
++  speechTimeoutMs = 30000,
+ } = {}) {
+   const app = express();
+   app.disable('x-powered-by');
+   const jobs = new Set();
+   let vite;
+@@ -155,10 +158,11 @@
+     if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+     next();
+   });
+ 
+   app.get('/api/health', async (_req, res) => res.json({ ok: true, ffmpeg: await available() }));
++  const disposeSpeech = installSpeechRoutes(app,{synthesize:speechSynthesize,timeoutMs:speechTimeoutMs});
+ 
+   app.post('/api/export', async (req, res) => {
+     if (disposed) { res.status(503).json({ error: '服务正在关闭，请稍后重试。' }); return; }
+     if (!/^video\/webm(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+       res.status(415).json({ error: '需要浏览器录制的 WebM 视频，请从工作台重新导出。' }); return;
+@@ -239,10 +243,11 @@
+       app.use(vite.middlewares);
+     }
+   }
+   app.locals.dispose = async () => {
+     disposed = true;
++    await disposeSpeech();
+     for (const job of jobs) job.controller.abort(abortError());
+     await Promise.allSettled([...jobs].map((job) => job.done));
+     await vite?.close();
+   };
+   return app;
+--- before/server/speech.mjs
++++ after/server/speech.mjs
+@@ -0,0 +1,67 @@
++import express from 'express';
++import {spawn} from 'node:child_process';
++import {fileURLToPath} from 'node:url';
++import {join} from 'node:path';
++
++const errorWithStatus=(status,message)=>Object.assign(new Error(message),{status});
++const aborted=()=>errorWithStatus(499,'系统语音合成已取消。');
++
++/** Installed Windows voices, plain Unicode via stdin, WAV returned without playing. */
++export function synthesizeSpeech(input, signal) {
++  if(signal?.aborted)return Promise.reject(signal.reason||aborted());
++  if(process.platform!=='win32')return Promise.reject(errorWithStatus(503,'本机系统语音合成目前需要 Windows，请导入实录或将不匹配项设为跳过。'));
++  return new Promise((resolve,reject)=>{
++    const binary=join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
++    const child=spawn(binary,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./speech.ps1',import.meta.url))],{windowsHide:true,shell:false,stdio:['pipe','pipe','pipe']});
++    const chunks=[];let size=0,diagnostic='',overflow=false;
++    const cancel=()=>child.kill('SIGKILL');
++    signal?.addEventListener('abort',cancel,{once:true});
++    const cleanup=()=>signal?.removeEventListener('abort',cancel);
++    child.stdout.on('data',chunk=>{size+=chunk.length;if(size>32*1024*1024){overflow=true;child.kill('SIGKILL');}else chunks.push(chunk);});
++    child.stderr.on('data',chunk=>{diagnostic=(diagnostic+chunk.toString()).slice(-4000);});
++    child.stdin.on('error',()=>{});
++    child.once('error',()=>{cleanup();reject(errorWithStatus(503,'无法启动本机系统语音，请确认 Windows PowerShell 可用。'));});
++    child.once('close',code=>{
++      cleanup();
++      if(signal?.aborted){reject(signal.reason||aborted());return;}
++      if(overflow){reject(errorWithStatus(413,'生成的系统语音过长，请缩短替代文字。'));return;}
++      if(code!==0){reject(errorWithStatus(503,diagnostic.includes('PIS_NO_VOICE')?'此语言没有可用的系统语音，请安装对应语音、改为跳过或导入录音。':'本机系统语音生成失败，请改为跳过或导入录音。'));return;}
++      const wave=Buffer.from(Buffer.concat(chunks).toString('ascii').trim(),'base64');
++      if(wave.length<44||wave.toString('ascii',0,4)!=='RIFF'||wave.toString('ascii',8,12)!=='WAVE'){reject(errorWithStatus(503,'系统语音没有生成有效 WAV，请重试。'));return;}
++      resolve(wave);
++    });
++    child.stdin.end(JSON.stringify(input),'utf8');
++    if(signal?.aborted)cancel();
++  });
++}
++
++export function installSpeechRoutes(app,{synthesize=synthesizeSpeech,timeoutMs=30000,maxConcurrent=2}={}) {
++  const jobs=new Set();let disposed=false;
++  const parse=express.json({limit:'16kb',strict:true});
++  app.post('/api/speech',(req,res,next)=>{
++    if(!req.is('application/json')){res.status(415).json({error:'系统语音请求需要 JSON。'});return;}
++    parse(req,res,error=>{if(error)res.status(error.status===413?413:400).json({error:'系统语音请求格式无效或文字过长。'});else next();});
++  },async(req,res)=>{
++    if(disposed){res.status(503).json({error:'系统语音服务正在关闭。'});return;}
++    const {text,language='zh-CN'}=req.body||{};
++    if(typeof text!=='string'||!text.trim()||text.length>2000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)||typeof language!=='string'||!/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(language)){
++      res.status(400).json({error:'请输入1–2000字的有效替代文字与语言代码。'});return;
++    }
++    if(jobs.size>=maxConcurrent){res.status(429).json({error:'系统语音正在生成，请稍后重试。'});return;}
++    const controller=new AbortController();let finish;
++    const job={controller,done:new Promise(resolve=>{finish=resolve;})};jobs.add(job);
++    const timer=setTimeout(()=>controller.abort(errorWithStatus(504,'系统语音合成超时，请缩短文字后重试。')),timeoutMs);
++    const disconnect=()=>{if(!res.writableFinished)controller.abort(aborted());};
++    res.once('close',disconnect);req.once('aborted',disconnect);
++    try {
++      const wave=await new Promise((resolve,reject)=>{
++        const cancel=()=>reject(controller.signal.reason||aborted());
++        controller.signal.addEventListener('abort',cancel,{once:true});
++        Promise.resolve().then(()=>synthesize({text,language},controller.signal)).then(resolve,reject).finally(()=>controller.signal.removeEventListener('abort',cancel));
++      });
++      if(!controller.signal.aborted&&!res.destroyed)res.type('audio/wav').send(wave);
++    } catch(error){if(!res.destroyed&&!res.headersSent)res.status(error.status||503).json({error:error.message||'系统语音生成失败。'});}
++    finally{clearTimeout(timer);res.off('close',disconnect);req.off('aborted',disconnect);jobs.delete(job);finish();}
++  });
++  return async()=>{disposed=true;for(const job of jobs)job.controller.abort(aborted());await Promise.allSettled([...jobs].map(job=>job.done));};
++}
+--- before/server/speech.ps1
++++ after/server/speech.ps1
+@@ -0,0 +1,32 @@
++$ErrorActionPreference = 'Stop'
++[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
++[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
++$engine = $null
++$memory = $null
++try {
++    Add-Type -AssemblyName System.Speech
++    $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
++    $engine = New-Object System.Speech.Synthesis.SpeechSynthesizer
++    $language = [string]$inputData.language
++    $voices = @($engine.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo })
++    $voice = $voices | Where-Object { $_.Culture.Name -eq $language } | Select-Object -First 1
++    if (-not $voice) {
++        $parent = ($language -split '-')[0]
++        $voice = $voices | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq $parent } | Select-Object -First 1
++    }
++    if (-not $voice) { throw 'PIS_NO_VOICE' }
++    $engine.SelectVoice($voice.Name)
++    $engine.Rate = -1
++    $memory = New-Object System.IO.MemoryStream
++    $engine.SetOutputToWaveStream($memory)
++    # Plain text, never SSML or executable PowerShell. Output is never sent to speakers.
++    $engine.Speak([string]$inputData.text)
++    $engine.SetOutputToNull()
++    [Console]::Out.Write([Convert]::ToBase64String($memory.ToArray()))
++} catch {
++    [Console]::Error.Write($_.Exception.Message)
++    exit 1
++} finally {
++    if ($engine) { $engine.Dispose() }
++    if ($memory) { $memory.Dispose() }
++}

@@ -1,3 +1,4 @@
+/** 记录各车型的 LED 行数、实拍特征、开门箭头位置及屏幕形式。 */
 import type { LedProfile } from './model';
 
 export interface DisplayProfile {

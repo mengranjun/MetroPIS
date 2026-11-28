@@ -1,3 +1,4 @@
+/** 覆盖文字滚动模式、各类屏幕的柜体布局、背靠背屏和线路图。 */
 import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 

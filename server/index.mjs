@@ -1,3 +1,4 @@
+/** 启动本地 HTTP 服务，提供开发或生产页面、健康检查和 FFmpeg 视频转码。 */
 import express from 'express';
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -6,15 +7,39 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { installSpeechRoutes } from './speech.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const uploadLimit = 200 * 1024 * 1024;
+const uploadLimit = 512 * 1024 * 1024;
+const processingTimeout = 600_000;
 
 class ExportError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
 function abortError() { return new ExportError(499, '导出已取消。'); }
+
+function uploadLimitError(maximum) {
+  const mebibytes = +(maximum / (1024 * 1024)).toFixed(2);
+  const limit = mebibytes ? `${mebibytes} MiB` : `${maximum} 字节`;
+  return new ExportError(413, `录制文件超过 ${limit}，请降低码率、缩短时长或单独导出一个屏幕。`);
+}
+
+function exportOptions(query) {
+  function read(value, pattern, min, max, label) {
+    if (value === undefined) return undefined;
+    if (typeof value === 'string' && pattern.test(value)) {
+      const number = Number(value);
+      if (number >= min && number <= max) return number;
+    }
+    throw new ExportError(400, `导出的${label}超出支持范围。`);
+  }
+  return {
+    fps: read(query.fps, /^\d+$/, 1, 120, '帧率') ?? 30,
+    bitrate: read(query.bitrate, /^\d+$/, 500_000, 80_000_000, '视频码率'),
+    duration: read(query.duration, /^\d+(?:\.\d{1,6})?$/, .000001, 1200, '时长'),
+  };
+}
 
 function isLocalRequest(req) {
   const address = req.socket.remoteAddress;
@@ -61,7 +86,7 @@ function receiveRecording(req, filename, maximum, signal) {
     };
     const onData = (chunk) => {
       bytes += chunk.length;
-      if (bytes > maximum) { fail(new ExportError(413, '录制文件超过 200 MB，请缩短时长或单独导出一个屏幕。')); return; }
+      if (bytes > maximum) { fail(uploadLimitError(maximum)); return; }
       if (!output.write(chunk)) req.pause();
     };
     const onDrain = () => req.resume();
@@ -85,16 +110,21 @@ function receiveRecording(req, filename, maximum, signal) {
   });
 }
 
-function transcode(binary, input, output, signal) {
+function transcode(binary, input, output, signal, { fps, bitrate, duration }) {
   if (signal.aborted) return Promise.reject(signal.reason || abortError());
+  const scale = 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+  // MediaRecorder can stop just before the final frame. Clone at most a tenth of a second.
+  const filters = duration === undefined ? scale : `${scale},fps=${fps},tpad=stop_mode=clone:stop_duration=0.1`;
+  const quality = bitrate === undefined ? ['-crf', '20']
+    : ['-b:v', String(bitrate), '-maxrate', String(bitrate), '-bufsize', String(bitrate * 2)];
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
     '-protocol_whitelist', 'file,pipe', '-max_pixels', '16777216', '-threads', '2',
     '-f', 'matroska', '-i', input,
     '-map', '0:v:0', '-map', '0:a:0?',
-    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-filter_threads', '1',
-    '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '30',
-    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-t', '120', '-movflags', '+faststart', output,
+    '-vf', filters, '-filter_threads', '1',
+    '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', ...quality, '-pix_fmt', 'yuv420p', '-r', String(fps),
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-t', String(duration ?? 120), '-movflags', '+faststart', output,
   ];
   return new Promise((resolveConversion, rejectConversion) => {
     const child = spawn(binary, args, { shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -128,8 +158,10 @@ export async function createApp({
   ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg',
   tempRoot = tmpdir(),
   maxUploadBytes = uploadLimit,
-  timeoutMs = 180000,
+  timeoutMs = processingTimeout,
   maxConcurrent = 2,
+  speechSynthesize,
+  speechTimeoutMs = 30000,
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
@@ -157,6 +189,7 @@ export async function createApp({
   });
 
   app.get('/api/health', async (_req, res) => res.json({ ok: true, ffmpeg: await available() }));
+  const disposeSpeech = installSpeechRoutes(app,{synthesize:speechSynthesize,timeoutMs:speechTimeoutMs});
 
   app.post('/api/export', async (req, res) => {
     if (disposed) { res.status(503).json({ error: '服务正在关闭，请稍后重试。' }); return; }
@@ -168,7 +201,14 @@ export async function createApp({
     }
     const length = req.headers['content-length'];
     if (length && (!/^\d+$/.test(length) || Number(length) > maxUploadBytes)) {
-      res.status(413).json({ error: '录制文件超过 200 MB，请缩短时长或单独导出一个屏幕。' }); return;
+      res.status(413).json({ error: uploadLimitError(maxUploadBytes).message }); return;
+    }
+    let options;
+    try { options = exportOptions(req.query); }
+    catch (error) {
+      if (!(error instanceof ExportError)) throw error;
+      res.status(error.status).json({ error: error.message });
+      return;
     }
     if (jobs.size >= maxConcurrent) {
       res.status(429).json({ error: '当前已有导出任务，请等待完成后重试。' }); return;
@@ -201,7 +241,7 @@ export async function createApp({
       if (!signature.equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) {
         throw new ExportError(422, '录制文件不是有效的 WebM 视频，请重新导出。');
       }
-      await transcode(ffmpegPath, input, output, controller.signal);
+      await transcode(ffmpegPath, input, output, controller.signal, options);
       const metadata = await stat(output);
       if (metadata.size === 0) throw new ExportError(422, 'MP4 转码未生成视频，请重新导出。');
       res.setHeader('Content-Type', 'video/mp4');
@@ -241,6 +281,7 @@ export async function createApp({
   }
   app.locals.dispose = async () => {
     disposed = true;
+    await disposeSpeech();
     for (const job of jobs) job.controller.abort(abortError());
     await Promise.allSettled([...jobs].map((job) => job.done));
     await vite?.close();
@@ -255,7 +296,7 @@ export async function startServer({ port = Number(process.env.PORT || 5173), pro
     const listener = app.listen(port, '127.0.0.1', () => resolveServer(listener));
     listener.once('error', rejectServer);
   });
-  server.requestTimeout = 180000;
+  server.requestTimeout = processingTimeout;
   server.headersTimeout = 15000;
   const address = server.address();
   console.log(`PIS Studio: http://127.0.0.1:${address.port}`);

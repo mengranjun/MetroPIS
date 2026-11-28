@@ -1,3 +1,4 @@
+/** 检查声音开关、导入音频播放器与开门方向图标。 */
 import { test, expect } from '@playwright/test';
 
 const tone = () => {

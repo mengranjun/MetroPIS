@@ -1,3 +1,4 @@
+/** 记录列车型号、所属线路和历史状态，供车型菜单使用。 */
 /**
  * Model directory researched in docs/research.md.
  * A reference entry identifies a model, not a verified PIS layout or live fleet status.

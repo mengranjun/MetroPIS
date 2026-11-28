@@ -1,11 +1,12 @@
+/** 验证全车型的输入保存、箭头留位、共享电视导出及早期硬件配置。 */
 import {test,expect} from '@playwright/test';
 import {readFile,mkdir} from 'node:fs/promises';
 
 test('speed number input accepts 1–800 and preserves a committed value',async({page})=>{
   await page.goto('/');await page.getByRole('tab',{name:'动画',exact:true}).click();
   const speed=page.getByRole('spinbutton',{name:'滚动速度',exact:true});
-  await expect(speed).toHaveValue('500');
-  for(const value of ['1','800','500']) {await speed.fill(value);await speed.press('Tab');await expect(speed).toHaveValue(value);}
+  await expect(speed).toHaveValue('354');
+  for(const value of ['1','800','354']) {await speed.fill(value);await speed.press('Tab');await expect(speed).toHaveValue(value);}
   await speed.fill('900');await speed.press('Tab');await expect(speed).toHaveValue('800');
   await speed.fill('');await speed.press('Tab');await expect(speed).toHaveValue('800');
   await page.reload();await page.getByRole('tab',{name:'动画',exact:true}).click();await expect(speed).toHaveValue('800');
@@ -62,6 +63,7 @@ test('other-line TV exports the corrected shared layout to MP4',async({page})=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('3');
   await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('动画时长',{exact:true}).fill('3');
   await page.getByRole('button',{name:'放大电视屏幕'}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   await mkdir('output',{recursive:true});await(await download).saveAs('output/line3-shared-tv.mp4');
   await page.getByRole('tab',{name:'线路车型',exact:true}).click();await page.evaluate(()=>window.scrollTo(0,0));

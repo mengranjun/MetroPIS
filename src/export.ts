@@ -1,5 +1,6 @@
+/** 按场景绘制并录制画面，在浏览器混入音源后提交后端转码。 */
 import type { ScreenScope, StudioState } from './model';
-import { getScreenSize, renderScreen } from './renderer';
+import { getAdaptiveVisualDuration, getScreenSize, renderScreen, type RenderMedia } from './renderer';
 import { createVideoSource } from './video';
 
 export interface ExportOptions {
@@ -7,13 +8,40 @@ export interface ExportOptions {
   scope: ScreenScope;
   audioFile?: File | null;
   videoFile?: File | null;
+  settings?: ExportSettings;
   onProgress: (progress: number, stage: string) => void;
   signal?: AbortSignal;
 }
 
-const maximumRecordingBytes = 200 * 1024 * 1024;
+export interface ExportSettings {
+  durationMode: 'adaptive' | 'custom';
+  fps: number;
+  bitrateMbps: number;
+}
+
+export const DEFAULT_EXPORT_SETTINGS: ExportSettings = { durationMode: 'adaptive', fps: 60, bitrateMbps: 16 };
+export const EXPORT_LIMITS = {
+  fps: { min: 1, max: 120 },
+  bitrate: { min: .5, max: 80 },
+  customDuration: { min: 3, max: 120 },
+  adaptiveDuration: { min: .25, max: 1200 },
+} as const;
+
+const maximumRecordingBytes = 512 * 1024 * 1024;
 const cancelled = () => new DOMException('已取消导出。', 'AbortError');
 const checkCancelled = (signal?: AbortSignal) => { if (signal?.aborted) throw cancelled(); };
+
+export function estimateExportDuration(state: StudioState, scope: ScreenScope, settings?: ExportSettings, audioSeconds = 0): number {
+  const { min, max } = EXPORT_LIMITS.customDuration;
+  const custom = Math.max(min, Math.min(max, Number.isFinite(state.duration) ? state.duration : 10));
+  if (settings?.durationMode !== 'adaptive') return custom;
+  const visual = getAdaptiveVisualDuration(state, scope);
+  const audio = state.sound && Number.isFinite(audioSeconds) ? audioSeconds : 0;
+  const duration = Math.max(visual, audio);
+  if (duration <= 0) return custom;
+  const minimum = Math.max(duration, EXPORT_LIMITS.adaptiveDuration.min);
+  return Math.ceil((minimum - 1e-9) * settings.fps) / settings.fps;
+}
 
 function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return operation;
@@ -38,10 +66,16 @@ async function responseError(response: Response): Promise<Error> {
 }
 
 /** Real-time Canvas capture followed by local FFmpeg encoding. No sound is sent to speakers. */
-export async function exportVideo({ state, scope, audioFile, videoFile, onProgress, signal }: ExportOptions): Promise<Blob> {
+export async function exportVideo({ state, scope, audioFile, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
   checkCancelled(signal);
   const snapshot = { ...state };
-  const duration = Math.max(3, Math.min(120, Number.isFinite(snapshot.duration) ? snapshot.duration : 10));
+  const fps = settings?.fps ?? 30;
+  const bitrate = settings ? Math.round(settings.bitrateMbps * 1_000_000) : undefined;
+  if (!Number.isInteger(fps) || fps < EXPORT_LIMITS.fps.min || fps > EXPORT_LIMITS.fps.max ||
+      (bitrate !== undefined && (!Number.isFinite(bitrate) || bitrate < 500_000 || bitrate > 80_000_000)))
+    throw new Error('视频帧率或码率超出可用范围。');
+  const adaptive = settings?.durationMode === 'adaptive';
+  let audioSeconds = 0;
   let canvas: HTMLCanvasElement | undefined;
   let stream: MediaStream | undefined;
   let recorder: MediaRecorder | undefined;
@@ -50,7 +84,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
   let audioDestination: MediaStreamAudioDestinationNode | undefined;
   let gain: GainNode | undefined;
   let videoSource: Awaited<ReturnType<typeof createVideoSource>> | undefined;
-  const media = { video: undefined as HTMLVideoElement | undefined };
+  const media: RenderMedia & { video?: HTMLVideoElement } = { singlePass: adaptive };
   let mediaDisposed = false;
 
   const disposeMedia = async () => {
@@ -100,7 +134,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
     document.body.appendChild(canvas);
     if (typeof canvas.captureStream !== 'function') throw new Error('此浏览器不支持 Canvas 录制，请使用新版 Chrome 或 Edge。');
     renderScreen(canvas, snapshot, 0, scope, media);
-    stream = canvas.captureStream(30);
+    stream = canvas.captureStream(fps);
 
     if (snapshot.sound && audioFile) {
       onProgress(0.03, '正在读取导入音频…');
@@ -119,7 +153,8 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
       gain.gain.value = Math.max(0, Math.min(1, Number.isFinite(snapshot.volume) ? snapshot.volume : 1));
       audioSource = audioContext.createBufferSource();
       audioSource.buffer = decoded;
-      audioSource.loop = snapshot.loop;
+      audioSeconds = decoded.duration;
+      audioSource.loop = !adaptive && snapshot.loop;
       audioSource.connect(gain);
       gain.connect(audioDestination);
       for (const track of audioDestination.stream.getAudioTracks()) stream.addTrack(track);
@@ -127,13 +162,21 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
       checkCancelled(signal);
     }
 
+    const duration = estimateExportDuration(snapshot, scope, settings, audioSeconds);
+    if (duration > EXPORT_LIMITS.adaptiveDuration.max)
+      throw new Error('自适应时长超过 20 分钟，请提高滚动速度或选择自定义时长。');
+    const durationLabel = Number(duration.toFixed(2));
     const candidates = snapshot.sound && audioFile
       ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
       : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
     const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type));
     if (!mimeType) throw new Error('此浏览器无法录制 WebM 视频，请使用新版 Chrome 或 Edge。');
     recorder = new MediaRecorder(stream, {
-      mimeType, videoBitsPerSecond: Math.min(12000000, Math.max(2500000, width * height * 5)), audioBitsPerSecond: 128000,
+      mimeType,
+      videoBitsPerSecond: bitrate === undefined
+        ? Math.min(12_000_000, Math.max(2_500_000, width * height * 5))
+        : Math.max(4_000_000, bitrate),
+      audioBitsPerSecond: 128_000,
     });
     const activeRecorder = recorder;
     const activeCanvas = canvas;
@@ -147,19 +190,21 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
       checkCancelled(signal);
       renderScreen(activeCanvas, snapshot, 0, scope, media);
     }
-    onProgress(0.05, `正在录制 0.0 / ${duration} 秒，请保持页面在前台`);
+    onProgress(0.05, `正在录制 0.0 / ${durationLabel} 秒，请保持页面在前台`);
 
     const recording = await new Promise<Blob>((resolveRecording, rejectRecording) => {
       const chunks: Blob[] = [];
       let bytes = 0;
-      let frame = 0;
+      let frame: ReturnType<typeof setTimeout> | undefined;
       let deadline: ReturnType<typeof setTimeout> | undefined;
       let lastProgress = 0;
       let settled = false;
       let stopping = false;
       let start = 0;
+      const frameInterval = 1000 / fps;
+      const cancelFrame = () => { if (frame !== undefined) clearTimeout(frame); };
       const cleanup = () => {
-        cancelAnimationFrame(frame);
+        cancelFrame();
         if (deadline) clearTimeout(deadline);
         signal?.removeEventListener('abort', onAbort);
         document.removeEventListener('visibilitychange', onVisibility);
@@ -183,7 +228,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
       const onData = (event: BlobEvent) => {
         if (!event.data.size) return;
         bytes += event.data.size;
-        if (bytes > maximumRecordingBytes) { fail(new Error('录制内容超过 200 MB，请缩短时长或单独导出一个屏幕。')); return; }
+        if (bytes > maximumRecordingBytes) { fail(new Error('录制内容超过 512 MiB，请缩短时长、降低码率或单独导出一个屏幕。')); return; }
         chunks.push(event.data);
       };
       const onError = () => fail(new Error('浏览器视频录制失败，请缩短时长后重试。'));
@@ -197,7 +242,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
       const stop = () => {
         if (settled || stopping) return;
         stopping = true;
-        cancelAnimationFrame(frame);
+        cancelFrame();
         try {
           renderScreen(activeCanvas, snapshot, duration, scope, media);
           activeRecorder.stop();
@@ -210,10 +255,15 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
         catch { fail(new Error('屏幕绘制失败，请检查当前项目设置。')); return; }
         if (elapsed - lastProgress >= 0.2) {
           lastProgress = elapsed;
-          onProgress(0.05 + elapsed / duration * 0.7, `正在录制 ${elapsed.toFixed(1)} / ${duration} 秒，请保持页面在前台`);
+          onProgress(0.05 + elapsed / duration * 0.7, `正在录制 ${elapsed.toFixed(1)} / ${durationLabel} 秒，请保持页面在前台`);
         }
         if (elapsed >= duration) stop();
-        else frame = requestAnimationFrame(draw);
+        else scheduleFrame();
+      };
+      const scheduleFrame = () => {
+        const elapsed = performance.now() - start;
+        const next = (Math.floor(elapsed / frameInterval) + 1) * frameInterval;
+        frame = setTimeout(draw, Math.max(1, Math.ceil(next - elapsed)));
       };
       activeRecorder.addEventListener('dataavailable', onData);
       activeRecorder.addEventListener('error', onError);
@@ -226,7 +276,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
         activeRecorder.start(250);
         start = performance.now();
         audioSource?.start();
-        frame = requestAnimationFrame(draw);
+        draw();
         // A wall-clock deadline also bounds recording if animation frames are delayed.
         deadline = setTimeout(stop, duration * 1000 + 30);
       } catch { fail(new Error('无法开始视频录制，请使用新版 Chrome 或 Edge。')); }
@@ -237,7 +287,10 @@ export async function exportVideo({ state, scope, audioFile, videoFile, onProgre
     onProgress(0.8, '正在上传并转换 MP4，请稍候…');
     let converted: Response;
     try {
-      converted = await fetch('/api/export', {
+      const query = settings ? '?' + new URLSearchParams({
+        fps: String(fps), bitrate: String(bitrate), duration: duration.toFixed(6),
+      }) : '';
+      converted = await fetch('/api/export' + query, {
         method: 'POST', headers: { 'Content-Type': recording.type || 'video/webm' }, body: recording, signal,
       });
     } catch (error) {

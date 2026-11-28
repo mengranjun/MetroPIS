@@ -1,4 +1,6 @@
+/** 覆盖工作台编辑、预览、全目录渲染、移动端布局和 MP4 导出。 */
 import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 
 function wav(seconds: number) {
@@ -23,7 +25,7 @@ test('editor, synchronized screens, custom text and focused preview', async ({pa
   await page.getByLabel('车站名称',{exact:true}).fill('民生路');
   await expect(page.getByLabel('英文站名',{exact:true})).toHaveValue('Minsheng Road');
   await page.getByLabel('行车方向',{exact:true}).fill('东方体育中心');
-  await expect(page.getByLabel('本次终点站',{exact:true})).toHaveValue('港城路');
+  await expect(page.getByLabel('本次终点站',{exact:true})).toHaveValue('东方体育中心');
   await page.getByRole('button',{name:'06C04',exact:false}).click();
   await expect(page.locator('.hardware-tag').first()).toContainText('LCD');
   await page.getByRole('button',{name:'放大连接处屏幕'}).click();
@@ -50,6 +52,7 @@ test('all screens export a real silent MP4', async ({page}) => {
   await page.getByRole('tab',{name:'动画',exact:true}).click();
   await page.getByLabel('动画时长',{exact:true}).fill('3');
   await page.getByRole('button',{name:'导出视频',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download = page.waitForEvent('download');
   await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   const file = await download;
@@ -57,16 +60,23 @@ test('all screens export a real silent MP4', async ({page}) => {
   await expect(page.getByRole('dialog',{name:'导出视频'})).not.toBeVisible();
 });
 
-test('imported audio is included in single screen MP4 and projects save', async ({page}) => {
+test('single-screen MP4 plays audio during the initial blank second and projects save', async ({page}) => {
   await page.goto('/');
   await page.locator('input[type=file][accept="audio/*"]').setInputFiles({name:'test-tone.wav',mimeType:'audio/wav',buffer:wav(4)});
   await page.getByRole('tab',{name:'动画',exact:true}).click();
+  await page.getByLabel('滚动开始位置').selectOption('blank');
   await page.getByLabel('动画时长',{exact:true}).fill('3');
   await page.getByRole('button',{name:'放大连接处屏幕'}).click();
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
+  await page.getByLabel('导出时长模式').selectOption('custom');
   const download = page.waitForEvent('download');
   await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   await (await download).saveAs('output/pis-demo-audio.mp4');
+  const samples = execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-nostdin', '-v', 'error', '-i', 'output/pis-demo-audio.mp4',
+    '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-t', '0.5', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'], {windowsHide:true});
+  let peak = 0;
+  for (let i = 0; i + 1 < samples.length; i += 2) peak = Math.max(peak, Math.abs(samples.readInt16LE(i)));
+  expect(peak).toBeGreaterThan(500);
   const project = page.waitForEvent('download'); await page.getByRole('button',{name:'保存项目',exact:true}).click();
   expect((await project).suggestedFilename()).toContain('.json');
 });
@@ -94,7 +104,7 @@ test('every catalog model renders all five screen scopes', async ({page}) => {
     }
     return PRESETS.length;
   });
-  expect(total).toBe(56);
+  expect(total).toBe(57);
 });
 
 test('ring directions preserve terminal and short audio keeps looping with the timeline', async ({page}) => {

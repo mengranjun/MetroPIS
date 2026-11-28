@@ -1,3 +1,4 @@
+/** 校验终点站分阶段报站、换乘文案、英文标点和旧项目字段。 */
 import {describe, expect, test} from 'vitest';
 import {DEFAULT_STATE, PRESETS, buildMessage, buildMessageParts, displayState, getAdjacentStations, getRouteStations, getVisibleStations, isTerminalArrival, parseProject} from '../src/data';
 import type {StudioState} from '../src/model';

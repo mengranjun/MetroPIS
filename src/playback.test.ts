@@ -1,3 +1,4 @@
+/** 验证循环播放不重置动画时钟以及非循环按时停止。 */
 import { expect, test } from 'vitest';
 import { advancePlayback, playbackPosition } from './playback';
 

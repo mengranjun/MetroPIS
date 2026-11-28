@@ -1,3 +1,4 @@
+/** 验证全线站表、支线连通性、环线及延伸改名。 */
 import { describe, expect, test } from 'vitest';
 import { ROUTE_UPDATES } from './route-data';
 

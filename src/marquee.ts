@@ -1,3 +1,11 @@
+// 计算滚动文字的段间距离、循环周期和每一帧的可见位置。
+import type { ScrollStart, StudioState } from './model';
+
+export function getMarqueePause(state: Pick<StudioState, 'marqueePauseEnabled' | 'marqueePauseSeconds'>) {
+  const enabled = state.marqueePauseEnabled ?? Boolean(state.marqueePauseSeconds);
+  return { enabled, seconds: state.marqueePauseSeconds || 1 };
+}
+
 export interface MarqueeLayout {
   viewportWidth: number;
   gap: number;
@@ -5,10 +13,20 @@ export interface MarqueeLayout {
   segments: { index: number; start: number; width: number }[];
 }
 
-/** All measurements are pixels, so a blank interval is independent of font and text length. */
-export function layoutMarquee(widths: readonly number[], viewportWidth: number, requestedGap = 0): MarqueeLayout {
+/** pauseDistance 是暂停时长乘以屏幕速度，在段尾出屏后留出这一段空白。 */
+export function layoutMarquee(
+  widths: readonly number[],
+  viewportWidth: number,
+  requestedGap = 0,
+  spacing: 'screen' | 'inline' = 'screen',
+  pauseDistance = 0,
+): MarqueeLayout {
   const viewport = Number.isFinite(viewportWidth) ? Math.max(0, viewportWidth) : 0;
-  const gap = Math.max(viewport, Number.isFinite(requestedGap) ? requestedGap : 0);
+  const pause = Number.isFinite(pauseDistance) ? Math.max(0, pauseDistance) : 0;
+  const requested = Number.isFinite(requestedGap) ? Math.max(0, requestedGap) : 0;
+  const gap = spacing === 'screen'
+    ? Math.max(viewport, requested) + pause
+    : requested + (pause > 0 ? viewport + pause : 0);
   let period = 0;
   const segments: MarqueeLayout['segments'] = [];
   widths.forEach((width, index) => {
@@ -19,19 +37,41 @@ export function layoutMarquee(widths: readonly number[], viewportWidth: number, 
   return { viewportWidth: viewport, gap, period, segments };
 }
 
-/** Visible copies of each segment in the naturally repeating cycle, without a duration reset. */
-export function marqueePlacements(layout: MarqueeLayout, time: number, speed: number): { index: number; x: number; width: number }[] {
+function marqueeEntry(layout: MarqueeLayout, speed: number, startMode: ScrollStart): number {
+  return startMode === 'blank' ? layout.viewportWidth + speed : 0;
+}
+
+/** 一次播放截止到最后一段出屏，不计循环前的尾部留白。 */
+export function marqueeDuration(layout: MarqueeLayout, speed: number, startMode: ScrollStart = 'text'): number {
+  if (!layout.viewportWidth || !Number.isFinite(speed) || speed <= 0) return 0;
+  const last = layout.segments.at(-1);
+  return last ? (last.start + last.width + marqueeEntry(layout, speed, startMode)) / speed : 0;
+}
+
+/** Visible segments in one pass, or in copies of the naturally repeating cycle. */
+export function marqueePlacements(
+  layout: MarqueeLayout, time: number, speed: number, startMode: ScrollStart = 'text', singlePass = false,
+): { index: number; x: number; width: number }[] {
   if (!layout.period || !layout.viewportWidth) return [];
   const seconds = Number.isFinite(time) ? Math.max(0, time) : 0;
   const pixelsPerSecond = Number.isFinite(speed) ? Math.max(0, speed) : 0;
-  const offset = seconds * pixelsPerSecond % layout.period;
+  let period = layout.period;
+  const entry = marqueeEntry(layout, pixelsPerSecond, startMode);
+  if (!singlePass && startMode === 'blank') {
+    const last = layout.segments.at(-1);
+    if (!last) return [];
+    // Clear the trailing glyphs before the next pass, then reserve one second of travel offscreen.
+    period = Math.max(period, last.start + last.width + layout.viewportWidth) + pixelsPerSecond;
+  }
+  const traveled = seconds * pixelsPerSecond;
+  const offset = (singlePass ? traveled : traveled % period) - entry;
   const visible: { index: number; x: number; width: number }[] = [];
   for (const segment of layout.segments) {
     const start = segment.start - offset;
-    const firstCycle = Math.floor((-start - segment.width) / layout.period) + 1;
-    const lastCycle = Math.ceil((layout.viewportWidth - start) / layout.period) - 1;
+    const firstCycle = Math.max(singlePass ? 0 : -Infinity, Math.floor((-start - segment.width) / period) + 1);
+    const lastCycle = Math.min(singlePass ? 0 : Infinity, Math.ceil((layout.viewportWidth - start) / period) - 1);
     for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
-      visible.push({ index: segment.index, x: start + cycle * layout.period, width: segment.width });
+      visible.push({ index: segment.index, x: start + cycle * period, width: segment.width });
     }
   }
   return visible;

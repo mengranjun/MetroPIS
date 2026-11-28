@@ -1,3 +1,4 @@
+/** 检查 LED 英文在小数滚动位置仍保持相邻字母间隔。 */
 import {test,expect} from '@playwright/test';
 
 test('fractional scrolling keeps a visible unlit gap between r and i',async({page})=>{

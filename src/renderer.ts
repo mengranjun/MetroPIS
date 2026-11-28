@@ -1,34 +1,70 @@
-import { buildMessageParts, displayState, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6, isTerminalArrival } from './data';
+// 使用同一套 Canvas 渲染器绘制四块 PIS 屏和整车画面，供预览与 MP4 导出调用。
+import { buildMessageParts, displayState, getDisplayPreset, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6, isTerminalArrival } from './data';
+import { SERVICE_HOLD_MESSAGE } from './data';
+import { drawLcdText, lcdTextFits } from './lcd-text';
 import { DISPLAY_PROFILES } from './display-profiles';
-import { layoutMarquee, marqueePlacements } from './marquee';
+import { getMarqueePause, layoutMarquee, marqueeDuration, marqueePlacements } from './marquee';
 import { alignedBackMarquees } from './back-alignment';
 import type { MarqueeLayout } from './marquee';
 import { sevenRowEnglish } from './led-font';
-import type { LedProfile, ScreenScope, Station, StudioState } from './model';
+import { LED_INK_THRESHOLD, thinLedInk } from './led-thin';
+import { buildLegacyLedSequence, getLegacyLedPlacement, layoutLegacyLedSequence } from './led-sequence';
+import { getService16Name } from './service16';
+import { ARROW_DIMENSION_LIMITS, HOLD_TEXT_STYLE, LED_WIDTHS } from './model';
+import type { ArrowDimension, LedProfile, ScreenScope, ScrollStart, Station, StudioState } from './model';
 
 type Ctx = CanvasRenderingContext2D;
 const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif';
 const HEITI_FONT = 'SimHei, "黑体", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
 const SERIF_FONT = 'SimSun, "宋体", "Times New Roman", serif';
-export interface RenderMedia { video?: CanvasImageSource }
+const LED_ENGLISH_FONT = 'Consolas, "Lucida Console", monospace';
+const MODERN_SINGLE_LED = '#ff5145';
+const RED_DUAL_LED = '#ff4b48';
+export interface RenderMedia {
+  video?: CanvasImageSource;
+  singlePass?: boolean;
+}
+
+interface FrameOptions extends RenderMedia {
+  measureMarquee?: (seconds: number) => void;
+}
+
+function visibleMarqueeSegments(
+  layout: MarqueeLayout, time: number, speed: number, startMode?: ScrollStart, options?: FrameOptions,
+) {
+  if (options?.measureMarquee) {
+    options.measureMarquee(marqueeDuration(layout, speed, startMode));
+    return [];
+  }
+  return marqueePlacements(layout, time, speed, startMode, options?.singlePass);
+}
 const sizes: Record<ScreenScope, { width: number; height: number }> = {
   overdoor: { width: 1440, height: 260 },
-  gangway: { width: 1440, height: 180 },
+  gangway: { width: LED_WIDTHS.gangway.default, height: 180 },
   tv: { width: 960, height: 540 },
-  backToBack: { width: 1280, height: 360 },
+  backToBack: { width: LED_WIDTHS.backToBack.default, height: 360 },
   all: { width: 1920, height: 1080 },
 };
 // Photo-derived reconstruction, not a claimed exact hardware specification.
 // See docs/09a02-matrix-measurement.md for the count and perspective uncertainty.
 const MATRIX_09A02 = {
-  width: 1440, height: 216, rows: 24,
-  active: { x: 48, y: 24, width: 1344, height: 168 },
+  height: 216, rows: 24,
+  active: { x: 48, y: 24, height: 168 },
   chinese: { top: 0, rows: 16 }, english: { top: 17, rows: 7 },
 };
 let ledMask: HTMLCanvasElement | undefined;
+let thinLedMask: HTMLCanvasElement | undefined;
+
+function resetLedMask(canvas: HTMLCanvasElement, width: number, height: number) {
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const mask = canvas.getContext('2d', { willReadFrequently: true });
+  mask?.clearRect(0, 0, width, height);
+  return mask;
+}
 
 function ledProfile(state: StudioState): LedProfile {
-  const preset = getPreset(state.presetId);
+  const preset = getDisplayPreset(state);
   return preset.ledProfile ?? DISPLAY_PROFILES[preset.id]?.ledProfile ?? 'classic';
 }
 
@@ -37,7 +73,8 @@ function isDualRow(state: StudioState): boolean {
 }
 
 function isAmberGlass(state: StudioState): boolean {
-  return state.presetId === '09A03' || state.presetId === '09A04';
+  const id = getDisplayPreset(state).id;
+  return id === '09A03' || id === '09A04';
 }
 
 function arrowIsVisible(state: StudioState, time: number): boolean {
@@ -53,9 +90,20 @@ function arrowIsVisible(state: StudioState, time: number): boolean {
   return elapsed + 1e-9 < on;
 }
 
+function nativeLedWidth(scope: keyof typeof LED_WIDTHS, value: number | undefined): number {
+  const limits = LED_WIDTHS[scope];
+  return value === undefined || !Number.isFinite(value)
+    ? limits.default
+    : Math.min(limits.max, Math.max(limits.min, Math.round(value / 2) * 2));
+}
+
 export function getScreenSize(scope: ScreenScope, state?: StudioState): { width: number; height: number } {
-  if (scope === 'gangway' && state && ledProfile(state) === 'large-dual') return { width: MATRIX_09A02.width, height: MATRIX_09A02.height };
-  if (scope === 'gangway' && state && isDualRow(state)) return { width: 1440, height: 240 };
+  if (scope === 'gangway' && state) {
+    const width = nativeLedWidth(scope, state.gangwayWidth);
+    const height = ledProfile(state) === 'large-dual' ? MATRIX_09A02.height : isDualRow(state) ? 240 : sizes.gangway.height;
+    return { width, height };
+  }
+  if (scope === 'backToBack' && state) return { width: nativeLedWidth(scope, state.backToBackWidth), height: sizes.backToBack.height };
   return { ...sizes[scope] };
 }
 
@@ -138,57 +186,114 @@ function doorIcon(ctx: Ctx, x: number, y: number, s: number, side: 'left' | 'rig
   ctx.restore();
 }
 
-const DOWN_ARROW = [
-  '000000000',
-  '000111000', '000111000', '000111000', '000111000',
-  '000111000', '000111000', '000111000', '000111000',
-  '000111000', '111111111', '011111110', '001111100',
-  '000111000', '000010000', '000000000',
-];
+export function getLedArrowDefaults(state: StudioState) {
+  const profile = ledProfile(state);
+  const horizontal = profile !== 'classic';
+  const measured09 = profile === 'large-dual';
+  const amber = isAmberGlass(state);
+  return {
+    arrowColor: profile === 'modern-single' ? MODERN_SINGLE_LED : '#78ee09',
+    arrowShaftLength: !horizontal ? 9 : measured09 ? 5 : amber ? 6 : 14,
+    arrowShaftThickness: !horizontal ? 3 : measured09 || amber ? 6 : 4,
+    arrowHeadLength: horizontal ? 8 : 5,
+    arrowHeadWidth: horizontal ? 16 : 9,
+  };
+}
+
+export function getLedTextColor(state: StudioState, scope: 'gangway' | 'backToBack'): string {
+  if (state.ledTextColor) return state.ledTextColor;
+  if (scope === 'backToBack') return RED_DUAL_LED;
+  const profile = ledProfile(state);
+  if (profile === 'modern-single') return MODERN_SINGLE_LED;
+  if (profile === 'large-dual') return '#ffd06a';
+  if (profile === 'modern-dual' && !isAmberGlass(state)) return RED_DUAL_LED;
+  return getDisplayPreset(state).ledColor;
+}
 
 interface LedOptions {
   legacy?: boolean;
   dual?: boolean;
-  noArrow?: boolean;
+  photoSingle?: boolean;
+  scope?: 'gangway' | 'backToBack';
   messages?: { chinese: string; english: string };
 }
 
 /** The text and fixed arrows share one continuous lamp lattice, including while the arrow is off. */
-function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y: number, w: number, h: number, color: string, options: LedOptions = {}) {
+function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y: number, w: number, h: number, options: LedOptions = {}, frame?: FrameOptions) {
   const profile = ledProfile(state);
   const modern = profile === 'modern-single' || profile === 'modern-dual';
-  const measured09 = profile === 'large-dual' && !options.noArrow;
+  const scope = options.scope ?? 'gangway';
+  const backToBack = scope === 'backToBack';
+  const measured09 = profile === 'large-dual' && !backToBack;
   const horizontalArrow = modern || measured09;
   const dual = options.dual ?? isDualRow(state);
-  const rows = measured09 ? MATRIX_09A02.rows : dual ? 40 : modern ? 32 : 16, pitch = h / rows;
+  const rows = measured09 ? MATRIX_09A02.rows : dual ? 40 : modern || options.photoSingle ? 32 : 16;
+  const pitch = h / rows;
   const cols = Math.floor(w / pitch);
-  const leftArrow = !options.noArrow && (state.arrowPosition === 'left' || state.arrowPosition === 'both');
-  const rightArrow = !options.noArrow && (state.arrowPosition === 'right' || state.arrowPosition === 'both');
-  const shaftWidth = measured09 ? 5 : isAmberGlass(state) ? 6 : 14;
-  const shortArrow = measured09 || isAmberGlass(state);
-  const arrowWidth = horizontalArrow ? shortArrow ? shaftWidth + 8 : 22 : DOWN_ARROW[0].length;
-  const arrowRows = 16;
+  const hasArrowSlot = !backToBack && state.arrowPosition !== 'none';
+  const leftArrow = !state.serviceHold && hasArrowSlot && (state.arrowPosition === 'left' || state.arrowPosition === 'both');
+  const rightArrow = !state.serviceHold && hasArrowSlot && (state.arrowPosition === 'right' || state.arrowPosition === 'both');
+  const defaults = getLedArrowDefaults(state);
+  const arrowDimension = (key: ArrowDimension) => {
+    const value = state[key];
+    return value === undefined || !Number.isFinite(value) ? defaults[key] : Math.max(1, Math.min(ARROW_DIMENSION_LIMITS[key], Math.round(value)));
+  };
+  let shaftLength = arrowDimension('arrowShaftLength');
+  let headLength = arrowDimension('arrowHeadLength');
+  const headWidth = arrowDimension('arrowHeadWidth');
+  const shaftThickness = Math.min(headWidth, arrowDimension('arrowShaftThickness'));
+  const arrowDepth = shaftLength + headLength;
+  if (!horizontalArrow && arrowDepth > rows - 2) {
+    shaftLength = Math.max(1, Math.min(rows - 3, Math.round(shaftLength * (rows - 2) / arrowDepth)));
+    headLength = rows - 2 - shaftLength;
+  }
+  const arrowLength = shaftLength + headLength;
+  const arrowWidth = horizontalArrow ? arrowLength : headWidth;
   const arrowPadding = 2;
-  // The hardware reserves both end columns even when an indicator is off or hidden.
-  const arrowSlot = options.noArrow ? 0 : horizontalArrow ? 26 : arrowWidth + arrowPadding * 2;
+  // Retain both end slots when the indicator is off or hidden, including at legacy sizes.
+  const arrowSlot = hasArrowSlot ? Math.max(horizontalArrow ? 26 : 13, arrowWidth + arrowPadding * 2) : 0;
   const textStart = arrowSlot;
   const textEnd = cols - arrowSlot;
   const textColumns = textEnd - textStart, textWidth = textColumns * pitch;
-  if (!ledMask) ledMask = document.createElement('canvas');
-  if (ledMask.width !== cols) ledMask.width = cols;
-  if (ledMask.height !== rows) ledMask.height = rows;
-  const mask = ledMask.getContext('2d', { willReadFrequently: true });
+  const measuring = Boolean(frame?.measureMarquee);
+  const mask = measuring ? ctx : resetLedMask(ledMask ??= document.createElement('canvas'), cols, rows);
   if (!mask) return;
-  mask.clearRect(0, 0, cols, rows);
-  const parts = options.messages ?? buildMessageParts(state);
-  const typeface = profile === 'modern-single' ? SERIF_FONT : HEITI_FONT;
-  let backLayouts: [MarqueeLayout, MarqueeLayout] | undefined;
+  // 细字是连接处屏的可选样式，中文单独栅格化可避免改动英文与箭头。
+  const thinMask = !measuring && !backToBack && state.thinChineseLed && isLegacyLine6(getDisplayPreset(state).id)
+    ? resetLedMask(thinLedMask ??= document.createElement('canvas'), cols, rows)
+    : null;
+  const sourceMessage = state.serviceHold ? SERVICE_HOLD_MESSAGE : options.messages ?? buildMessageParts(state);
+  const language = !backToBack && !state.serviceHold ? state.gangwayLanguage : 'both';
+  const parts = {
+    chinese: language === 'en' ? '' : sourceMessage.chinese,
+    english: language === 'zh' ? '' : sourceMessage.english,
+  };
+  const typeface = profile === 'modern-single' && !options.photoSingle ? SERIF_FONT : HEITI_FONT;
+  const speed = backToBack ? state.backToBackSpeed ?? state.speed : state.speed;
+  const pause = getMarqueePause(state);
+  const pauseDistance = pause.enabled ? speed * pause.seconds : 0;
+  const singleRowFontSize = (rows === 16 ? 15 : Math.min(rows - 2, 30)) * state.fontScale;
+  const singleRowFont = (english?: boolean) => `400 ${singleRowFontSize}px ${english ? LED_ENGLISH_FONT : typeface}`;
+  const drawSingleRow = (text: string, english: boolean | undefined, position: number) => {
+    const target = english ? mask : thinMask ?? mask;
+    target.save();
+    target.beginPath(); target.rect(textStart, 0, textColumns, rows); target.clip();
+    target.font = singleRowFont(english);
+    target.textBaseline = 'middle'; target.textAlign = 'left'; target.fillStyle = '#fff';
+    target.fillText(text, textStart + position / pitch, rows / 2);
+    target.restore();
+  };
+  let alignedLayouts: [MarqueeLayout, MarqueeLayout] | undefined;
   const drawTextRow = (message: string, top: number, rowHeight: number, fontSize: number, fixed: boolean, english = false) => {
-    if (!message) return;
+    if (!message || (fixed && measuring)) return;
+    const rowMask = english ? mask : thinMask ?? mask;
+    drawRow(rowMask, message, top, rowHeight, fontSize, fixed, english);
+  };
+  const drawRow = (mask: CanvasRenderingContext2D, message: string, top: number, rowHeight: number, fontSize: number, fixed: boolean, english: boolean) => {
     mask.save();
     mask.beginPath(); mask.rect(textStart, top, textColumns, rowHeight); mask.clip();
     const requested = fontSize * state.fontScale;
-    const rowTypeface = english && (measured09 || isAmberGlass(state)) ? 'Arial, sans-serif' : typeface;
+    const rowTypeface = english ? LED_ENGLISH_FONT : typeface;
     const bitmap = measured09 && english ? sevenRowEnglish(message) : undefined;
     if (bitmap) {
       const scaleY = fixed ? Math.min(state.fontScale, 1) : state.fontScale;
@@ -198,8 +303,9 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
         const fittedWidth = Math.min(textColumns, width);
         bitmap.draw(mask, textStart + (textColumns - fittedWidth) / 2, top + (rowHeight - 7 * scaleY) / 2, fittedWidth / bitmap.width, scaleY);
       } else {
-        const layout = backLayouts?.[1] ?? layoutMarquee([width * pitch], textWidth, textWidth + state.gap * 7 * state.fontScale * pitch);
-        for (const segment of marqueePlacements(layout, time, state.speed)) bitmap.draw(mask, textStart + segment.x / pitch, top + (rowHeight - 7 * scaleY) / 2, state.fontScale, scaleY);
+        const layout = alignedLayouts?.[1] ?? layoutMarquee([width * pitch], textWidth,
+          textWidth + state.gap * 7 * state.fontScale * pitch, 'screen', pauseDistance);
+        for (const segment of visibleMarqueeSegments(layout, time, speed, state.scrollStart, frame)) bitmap.draw(mask, textStart + segment.x / pitch, top + (rowHeight - 7 * scaleY) / 2, state.fontScale, scaleY);
       }
       mask.restore();
       return;
@@ -227,22 +333,35 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       const fittedWidth = Math.min(textColumns, mask.measureText(message).width);
       mask.fillText(message, textStart + (textColumns - fittedWidth) / 2, baseline, textColumns);
     } else {
-      const layout = backLayouts?.[english ? 1 : 0] ?? layoutMarquee([mask.measureText(message).width * pitch], textWidth, textWidth + state.gap * mask.measureText(' ').width * pitch);
-      for (const segment of marqueePlacements(layout, time, state.speed)) mask.fillText(message, textStart + segment.x / pitch, baseline);
+      const layout = alignedLayouts?.[english ? 1 : 0] ?? layoutMarquee([mask.measureText(message).width * pitch], textWidth,
+        textWidth + state.gap * mask.measureText(' ').width * pitch, 'screen', pauseDistance);
+      for (const segment of visibleMarqueeSegments(layout, time, speed, state.scrollStart, frame)) mask.fillText(message, textStart + segment.x / pitch, baseline);
     }
     mask.restore();
   };
-  if (dual) {
-    const fixedBoth = state.displayMode === 'bilingual-static';
+  if (state.legacyAnnouncement && !state.serviceHold) {
+    const stages = buildLegacyLedSequence(state, parts, scope);
+    const layout = layoutLegacyLedSequence(stages, stage => {
+      mask.font = singleRowFont(stage.kind === 'english');
+      return mask.measureText(stage.text).width * pitch;
+    }, textWidth, speed, state.scrollStart === 'blank' ? 1 : 0, pause.enabled ? pause.seconds : 0, state.legacyStageSeconds);
+    if (frame?.measureMarquee) frame.measureMarquee(layout.duration);
+    else {
+      const placement = getLegacyLedPlacement(layout, time, textWidth, frame?.singlePass);
+      if (placement) drawSingleRow(placement.text, placement.english, placement.x);
+    }
+  } else if (dual) {
+    const fixedBoth = !state.serviceHold && state.displayMode === 'bilingual-static';
     // The full terminal instruction is longer than a station arrival caption.
     // Scroll it in normal mode at its measured glyph size; explicit static modes still fit the whole sentence.
     const scrollTerminal = measured09 && isTerminalArrival(state) && !state.customMessage.trim();
-    const fixedChinese = fixedBoth || state.displayMode === 'zh-static-en-scroll' || (state.displayMode !== 'bilingual-scroll' && profile === 'large-dual' && state.phase === 'arriving' && !scrollTerminal);
-    if ((options.noArrow || measured09 || isAmberGlass(state)) && !fixedChinese && !fixedBoth && parts.chinese && parts.english) {
+    const fixedChinese = !state.serviceHold && (fixedBoth || state.displayMode === 'zh-static-en-scroll' ||
+      (state.displayMode !== 'bilingual-scroll' && profile === 'large-dual' && state.phase === 'arriving' && !scrollTerminal));
+    if (!fixedChinese && parts.chinese && parts.english) {
       mask.save();
       const setFont = (message:string, english:boolean) => {
         const size=(measured09 ? english ? 7 : 16 : english ? 15 : 21)*state.fontScale;
-        const face=english && (measured09 || isAmberGlass(state)) ? 'Arial, sans-serif' : typeface;
+        const face=english ? LED_ENGLISH_FONT : typeface;
         mask.font=`400 ${size}px ${face}`;
         if(measured09){const metric=mask.measureText(message),ink=metric.actualBoundingBoxAscent+metric.actualBoundingBoxDescent || size;mask.font=`400 ${size*size/ink}px ${face}`;}
       };
@@ -250,7 +369,7 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       const zhWidth = mask.measureText(parts.chinese).width * pitch;
       const zhGap = textWidth + state.gap * mask.measureText(' ').width * pitch;
       let offset=0;
-      if(!options.noArrow && isAmberGlass(state)){
+      if(!backToBack && !state.serviceHold && isAmberGlass(state)){
         const terminal=state.terminal||state.direction, labelIndex=parts.chinese.indexOf('终点站');
         const nameIndex=terminal&&labelIndex>=0?parts.chinese.indexOf(terminal,labelIndex+3):-1;
         if(nameIndex>=0)offset=(mask.measureText(parts.chinese.slice(0,nameIndex)).width+mask.measureText(terminal).width/2)*pitch;
@@ -259,7 +378,7 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       const bitmap=measured09?sevenRowEnglish(parts.english):undefined;
       const enWidth=(bitmap?bitmap.width*state.fontScale:mask.measureText(parts.english).width)*pitch;
       const enGap=textWidth+state.gap*(bitmap?7*state.fontScale:mask.measureText(' ').width)*pitch;
-      backLayouts = alignedBackMarquees([zhWidth, enWidth], textWidth, [zhGap, enGap], offset);
+      alignedLayouts = alignedBackMarquees([zhWidth, enWidth], textWidth, [zhGap, enGap], offset, pauseDistance);
       mask.restore();
     }
     if (measured09) {
@@ -270,58 +389,73 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       drawTextRow(parts.english, 23, 17, 15, fixedBoth, true);
     }
   } else {
-    mask.save(); mask.beginPath(); mask.rect(textStart, 0, textColumns, rows); mask.clip();
-    mask.font = `400 ${(modern ? 30 : 15) * state.fontScale}px ${typeface}`;
-    mask.textBaseline = 'middle'; mask.textAlign = 'left'; mask.fillStyle = '#fff';
-    const messages = [parts.chinese, parts.english].filter(Boolean);
-    const layout = layoutMarquee(messages.map(message => mask.measureText(message).width * pitch), textWidth, textWidth + state.gap * mask.measureText(' ').width * pitch);
-    for (const segment of marqueePlacements(layout, time, state.speed)) mask.fillText(messages[segment.index], textStart + segment.x / pitch, rows / 2);
-    mask.restore();
+    const messages = [
+      {text:parts.chinese, english:false},
+      {text:parts.english, english:true},
+    ].filter(message=>message.text);
+    const follow=state.singleLineSequence==='follow';
+    const widths=messages.map(message=>{mask.font=singleRowFont(message.english);return mask.measureText(message.text).width*pitch;});
+    const layout = layoutMarquee(widths, textWidth, (follow?0:textWidth) + state.gap * mask.measureText(' ').width * pitch,
+      follow?'inline':'screen', pauseDistance);
+    for (const segment of visibleMarqueeSegments(layout, time, speed, state.scrollStart, frame)) {
+      const message = messages[segment.index];
+      drawSingleRow(message.text, message.english, segment.x);
+    }
   }
+  if (measuring) return;
   const pixels = mask.getImageData(0, 0, cols, rows).data;
+  const thinInk = thinMask ? thinLedInk(thinMask.getImageData(0, 0, cols, rows).data, cols, rows) : undefined;
   ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
-  ctx.fillStyle = options.legacy ? '#151612' : modern || options.noArrow ? '#070809' : '#060906'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = options.legacy ? '#151612' : modern || backToBack ? '#070809' : '#060906'; ctx.fillRect(x, y, w, h);
   const dot = (col: number, row: number) => {
     const px = x + (col + .5) * pitch, py = y + (row + .5) * pitch;
     ctx.moveTo(px + pitch * .34, py); ctx.arc(px, py, pitch * .34, 0, Math.PI * 2);
   };
+  const textColor = getLedTextColor(state, scope);
   for (const lit of [false, true]) {
-    ctx.fillStyle = lit ? color : options.legacy ? '#36392e' : modern || options.noArrow ? '#171515' : '#243023';
+    ctx.fillStyle = lit ? textColor : options.legacy ? '#36392e' : modern || backToBack ? '#171515' : '#243023';
     ctx.beginPath();
     for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
-      if ((pixels[(row * cols + col) * 4 + 3] >= 108) === lit) dot(col, row);
+      const cell = row * cols + col;
+      if ((pixels[cell * 4 + 3] >= LED_INK_THRESHOLD || thinInk?.[cell] === 1) === lit) dot(col, row);
     }
     ctx.fill();
   }
   // The arrow clock never changes the text clock or its reserved columns.
-  if (arrowIsVisible(state, time)) {
-    ctx.fillStyle = profile === 'modern-single' ? color : '#78ee09'; ctx.beginPath();
-    const rowOffset = Math.floor((rows - arrowRows) / 2);
+  if ((leftArrow || rightArrow) && arrowIsVisible(state, time)) {
+    ctx.fillStyle = state.arrowColor && /^#[\da-f]{6}$/i.test(state.arrowColor) ? state.arrowColor : defaults.arrowColor;
+    ctx.beginPath();
+    const rowOffset = Math.floor((rows - (horizontalArrow ? headWidth : arrowLength)) / 2);
+    const shaftOffset = Math.floor((headWidth - shaftThickness) / 2);
+    const headCenter = (headWidth - 1) / 2;
+    const tipRadius = headCenter % 1;
     for (const [edge, start] of [['left', leftArrow ? arrowPadding : null], ['right', rightArrow ? cols - arrowWidth - arrowPadding : null]] as const) {
       if (start === null) continue;
-      if (horizontalArrow) {
-        for (let row = 0; row < arrowRows; row++) for (let col = 0; col < arrowWidth; col++) {
-          const active = shortArrow
-            ? (col < shaftWidth && row >= 5 && row <= 10) || (col >= shaftWidth && Math.abs(row - 7.5) <= 7.5 - (col - shaftWidth))
-            : (col < 14 && row >= 6 && row <= 9) || (col >= 14 && Math.abs(row - 7.5) <= 21.5 - col);
-          const pointsLeft = edge === 'left';
-          if (active) dot(start + (pointsLeft ? arrowWidth - col - 1 : col), row + rowOffset);
+      for (let depth = 0; depth < arrowLength; depth++) {
+        const shaft = depth < shaftLength;
+        const headRadius = Math.max(tipRadius, headCenter - headWidth * (depth - shaftLength) / (2 * headLength));
+        const first = shaft ? shaftOffset : Math.ceil(headCenter - headRadius);
+        const last = shaft ? shaftOffset + shaftThickness - 1 : Math.floor(headCenter + headRadius);
+        for (let cross = first; cross <= last; cross++) {
+          if (horizontalArrow) {
+            dot(start + (edge === 'left' ? arrowLength - depth - 1 : depth), rowOffset + cross);
+          } else {
+            dot(start + cross, rowOffset + depth);
+          }
         }
-      } else DOWN_ARROW.forEach((row, rowIndex) => [...row].forEach((cell, columnIndex) => {
-        if (cell === '1') dot(start + columnIndex, rowIndex + rowOffset);
-      }));
+      }
     }
     ctx.fill();
   }
   ctx.restore();
 }
 
-function legacyGangway(ctx: Ctx, state: StudioState, time: number) {
-  panel(ctx, 3, 3, 1434, 174, '#101111', 3);
-  panel(ctx, 5, 5, 1430, 170, '#171818', 2);
-  panel(ctx, 52, 31, 1336, 116, '#151612', 1);
-  drawGangwayLed(ctx, state, time, 57, 34, 1326, 110, getPreset(state.presetId).ledColor, { legacy: true });
-  for (const sx of [24, 1416]) for (const sy of [22, 158]) {
+function legacyGangway(ctx: Ctx, state: StudioState, time: number, width: number, frame?: FrameOptions) {
+  panel(ctx, 3, 3, width - 6, 174, '#101111', 3);
+  panel(ctx, 5, 5, width - 10, 170, '#171818', 2);
+  panel(ctx, 52, 31, width - 104, 116, '#151612', 1);
+  drawGangwayLed(ctx, state, time, 57, 34, width - 114, 110, { legacy: true }, frame);
+  for (const sx of [24, width - 24]) for (const sy of [22, 158]) {
     circle(ctx, sx, sy, 5, '#0a0b0b', '#202222', 1);
     line(ctx, sx - 2, sy + 2, sx + 2, sy - 2, '#242626', 1);
   }
@@ -349,7 +483,7 @@ function paperNeighbors(ctx: Ctx, state: StudioState, time: number, flashing: bo
     const x = 250 + index * 470, active = station.zh.trim() === state.nextStation.trim();
     const lamp = active && flashing ? Math.floor(time * 2) % 2 === 0 ? '#ff3f26' : '#6d231b' : '#fffdf3';
     circle(ctx, x, 132, active ? 8 : 5, lamp, color, active ? 3 : 2);
-    if (active) label(ctx, '下一站', x, 111, 13, color, 600, 400, 'center');
+    if (active) label(ctx, state.phase==='arriving'?'到站':'下一站', x, 111, 13, color, 600, 400, 'center');
     label(ctx, station.zh, x, 177, 25, '#384238', active ? 700 : 400, 400, 'center');
     label(ctx, station.en, x, 203, 15, '#737e72', 400, 400, 'center');
   });
@@ -383,15 +517,17 @@ function paperMap(ctx: Ctx, state: StudioState, time: number, flashing: boolean)
       const chars = Array.from(stationCaption(station, state).zh);
       const fontSize = Math.min(15, Math.max(10, step * 0.38), 81 / chars.length);
       chars.forEach((char, j) => label(ctx, char, x, 132 + j * (fontSize + 1), fontSize, '#384238', station.transfers?.length ? 600 : 400, fontSize + 2, 'center'));
-      if (station.transfers?.length) {
+      if (station.transfers?.length || station.maglev) {
         const ty = Math.min(215, 139 + chars.length * (fontSize + 1));
-        label(ctx, station.transfers.join('/'), x, ty, 8, route.color, 700, step - 3, 'center');
+        label(ctx, [...(station.transfers??[]),...(station.maglev?['磁浮']:[])].join('/'), x, ty, 8, route.color, 700, step - 3, 'center');
       }
     });
   }
   ctx.restore();
   label(ctx, flashing ? '闪灯线路图  ·  动态到站指示' : '上海轨道交通  ·  线路示意图', 42, 247, 10, '#737c70', 500);
-  label(ctx, `${preset.name}    ${preset.alias}`, 1393, 247, 10, '#737c70', 400, 440, 'right');
+  const style = getDisplayPreset(state);
+  const credit = style.id === preset.id ? `${preset.name}    ${preset.alias}` : `${preset.name} · 屏幕样式 ${style.name}`;
+  label(ctx, credit, 1393, 247, 10, '#737c70', 400, 440, 'right');
 }
 
 function routeStrip(ctx: Ctx, stations: Station[], state: StudioState, x: number, y: number, w: number, color: string, dark = false) {
@@ -406,7 +542,7 @@ function routeStrip(ctx: Ctx, stations: Station[], state: StudioState, x: number
     if (active) circle(ctx, px, y, 15, `${color}22`);
     label(ctx, s.zh, px, y + 35, 19, dark ? '#fff' : '#294437', active ? 700 : 400, step * 0.91, 'center');
     label(ctx, s.en, px, y + 55, 10, dark ? '#b8d0c6' : '#748377', 400, step * 0.91, 'center');
-    if (active) label(ctx, '下一站', px, y - 24, 12, dark ? '#eaf6ee' : color, 600, step * 0.92, 'center');
+    if (active) label(ctx, state.phase==='arriving'?'到站':'下一站', px, y - 24, 12, dark ? '#eaf6ee' : color, 600, step * 0.92, 'center');
   });
 }
 
@@ -415,7 +551,7 @@ function lcdMap(ctx: Ctx, state: StudioState) {
   panel(ctx, 28, 27, 1384, 204, '#f1f5ed', 4);
   panel(ctx, 28, 27, 435, 204, route.color, 4);
   ctx.fillStyle = route.color; ctx.fillRect(445, 27, 18, 204);
-  label(ctx, '下一站  Next station', 55, 66, 19, '#ffffffe0', 500, 370);
+  label(ctx, state.phase==='arriving'?'到站  Now at':'下一站  Next station', 55, 66, 19, '#ffffffe0', 500, 370);
   label(ctx, state.nextStation, 55, 127, 48, '#fff', 700, 370);
   label(ctx, state.nextStationEn, 57, 163, 24, '#fff', 500, 365);
   if (shouldShowTerminal(state)) label(ctx, `终点站 ${state.terminal}`, 57, 207, 16, '#ffffffe5', 400, 355);
@@ -427,17 +563,19 @@ function lcdMap(ctx: Ctx, state: StudioState) {
 }
 
 /** Structural profiles follow the cited photographed version; fonts and dimensions remain approximate. */
-function foldedRouteMap(ctx: Ctx, state: StudioState, closed: boolean, continuous = false, time = 0) {
+function foldedRouteMap(ctx: Ctx, state: StudioState, continuous = false, time = 0) {
   const route = getLine(getPreset(state.presetId).line);
+  const closed = route.id === '4';
   const ordered = closed ? getRouteStations(state) : getRouteStations(state).reverse();
   const split = Math.ceil(ordered.length / 2), upper = ordered.slice(0,split), lower = ordered.slice(split);
   const top = 112, bottom = 186, left = 80, right = 1360;
   panel(ctx,28,27,1384,204,continuous?'#f8f7e9':'#f0f4fa',4);
-  panel(ctx,28,27,1384,48,continuous?'#edeede':closed?'#39177b':'#27a6d7',4);
+  const header = closed ? '#39177b' : route.id === '8' ? '#27a6d7' : route.color;
+  panel(ctx,28,27,1384,48,continuous?'#edeede':header,4);
   const headerColor = continuous?'#384238':'#fff';
   lineBadge(ctx,route.id,route.color,43,34,32);
   label(ctx,route.name,88,57,19,headerColor,600,160);
-  label(ctx,continuous?'环线线路图':`${state.phase==='arriving'?'到站':'下一站'}：${state.nextStation}`,300,56,22,headerColor,600,650);
+  label(ctx,continuous && closed ? '环线线路图' : `${state.phase==='arriving'?'到站':'下一站'}：${state.nextStation}`,300,56,22,headerColor,600,650);
   const circulation = getRingDirection(state);
   if (closed || shouldShowTerminal(state)) label(ctx,closed?circulation:`往 ${state.terminal}`,1378,56,20,headerColor,600,350,'right');
   if (usesNeighborTriplet(state)) {
@@ -476,11 +614,12 @@ function foldedRouteMap(ctx: Ctx, state: StudioState, closed: boolean, continuou
 }
 
 function localFiveStationMap(ctx: Ctx, state: StudioState) {
-  const route=getLine('1'),nearby=getVisibleStations(state);
+  const route=getLine(getPreset(state.presetId).line),nearby=getVisibleStations(state);
   const current=nearby.findIndex(s=>s.zh.trim()===state.nextStation.trim());
   const start=Math.max(0,Math.min(current-2,nearby.length-5));
   const stations=nearby.slice(start,start+5);
-  const interchange=route.stations.find(s=>s.zh===state.nextStation.trim())?.transfers;
+  const activeStation = getRouteStations(state).find(s=>s.zh===state.nextStation.trim());
+  const interchange = activeStation?.transfers;
   panel(ctx,28,27,1384,204,'#f8faf9',4);
   line(ctx,57,140,537,140,'#bbbdbb',6);
   stations.forEach((station,i)=>{
@@ -499,9 +638,10 @@ function localFiveStationMap(ctx: Ctx, state: StudioState) {
   label(ctx,interchange?.length?'可换乘地铁':'请留意站内换乘指引',956,115,16,'#1d342c',400,220,'center');
   label(ctx,interchange?.length?`${interchange.join(' / ')}号线`:'换乘信息',956,145,22,'#1d342c',600,220,'center');
   label(ctx,interchange?.length?`Transfer to Line ${interchange.join(' / ')}`:'Follow interchange signs',956,181,12,'#3c5549',400,222,'center');
-  panel(ctx,1097,27,315,204,'#c82b3b',3);
-  label(ctx,'轨道交通1号线',1254,59,25,'#fff',600,285,'center');
-  label(ctx,'Rail Transit Line 1',1254,80,13,'#fff',400,280,'center');
+  if (activeStation?.maglev) label(ctx,'可转乘磁浮线 · Maglev',956,204,12,'#3c5549',400,222,'center');
+  panel(ctx,1097,27,315,204,route.id==='1'?'#c82b3b':route.color,3);
+  label(ctx,`轨道交通${route.name}`,1254,59,25,'#fff',600,285,'center');
+  label(ctx,`Rail Transit Line ${route.id}`,1254,80,13,'#fff',400,280,'center');
   if (shouldShowTerminal(state)) label(ctx,`往 ${state.terminal}`,1254,118,21,'#fff',400,280,'center');
   panel(ctx,1110,137,288,80,'#f5f7f3',3);
   label(ctx,state.phase==='arriving'?'到达站':'下一站',1121,157,15,'#8b3941',400,95);
@@ -510,18 +650,20 @@ function localFiveStationMap(ctx: Ctx, state: StudioState) {
 }
 
 function threeStationMap(ctx: Ctx, state: StudioState) {
-  const ordered=getRouteStations(state);
-  if(state.direction.trim()===ordered[0].zh)ordered.reverse();
-  const index=ordered.findIndex(s=>s.zh===state.nextStation.trim());
-  const start=Math.max(0,Math.min(index-1,ordered.length-3));
-  const stations=state.neighborMode==='custom'||index<0?getVisibleStations(state).slice(0,3):ordered.slice(start,start+3);
+  const route = getLine(getPreset(state.presetId).line);
+  const nearby = getVisibleStations(state);
+  const index = nearby.findIndex(station=>station.zh.trim()===state.nextStation.trim());
+  const start = Math.max(0,Math.min(index-1,nearby.length-3));
+  const stations = nearby.slice(start,start+3);
+  const header = route.id==='16'?'#168c7e':route.color;
   panel(ctx,28,27,1384,204,'#eaf6fb',4);
-  panel(ctx,28,27,1384,57,'#168c7e',4);
-  label(ctx,'16号线',47,53,18,'#fff',600,160);
-  // Current project routes are all-stop services; express stopping patterns are not inferred from a photo.
-  label(ctx,'普通车',255,52,19,'#f7edaa',600,200);
-  label(ctx,'All-stop Train',255,71,11,'#e6f9ed',400,200);
-  label(ctx,`下一站：${state.nextStation}`,500,52,21,'#fff',600,400);
+  panel(ctx,28,27,1384,57,header,4);
+  label(ctx,route.name,47,53,18,'#fff',600,160);
+  if (route.id === '16') {
+    label(ctx,getService16Name(state),255,52,19,'#f7edaa',600,200);
+    label(ctx,state.serviceMode16==='direct'?'Non-stop Train':state.serviceMode16==='express'?'Express Train':'All-stop Train',255,71,11,'#e6f9ed',400,200);
+  }
+  label(ctx,`${state.phase==='arriving'?'到站':'下一站'}：${state.nextStation}`,500,52,21,'#fff',600,400);
   label(ctx,state.nextStationEn,500,72,12,'#fff',400,400);
   if (shouldShowTerminal(state)) {
     label(ctx,`终点站：${state.terminal}`,1377,52,20,'#fff',500,440,'right');
@@ -530,7 +672,7 @@ function threeStationMap(ctx: Ctx, state: StudioState) {
   line(ctx,185,143,675,143,'#a9ced7',8);
   const activeIndex=stations.findIndex(station=>station.zh.trim()===state.nextStation.trim());
   stations.forEach((station,i)=>{
-    const x=185+i*245,active=i===activeIndex;
+    const x=185+(stations.length===1?245:i*490/(stations.length-1)),active=i===activeIndex;
     circle(ctx,x,143,active?22:19,active?'#e3ba39':i<activeIndex?'#cd4546':'#36b379','#7cabb6',3);
     const caption=stationCaption(station,state);
     label(ctx,caption.zh,x,193,21,'#164b63',active?700:400,220,'center');
@@ -540,14 +682,13 @@ function threeStationMap(ctx: Ctx, state: StudioState) {
   label(ctx,`开${state.doorSide==='left'?'左':'右'}边门`,888,194,18,'#245d65',500,260,'center');
   label(ctx,`Doors open on the ${state.doorSide}`,888,214,11,'#426a78',400,260,'center');
   panel(ctx,1083,91,312,128,'#d8f0f0',3);
-  panel(ctx,1083,91,312,37,'#168c7e',3);
+  panel(ctx,1083,91,312,37,header,3);
   label(ctx,'温馨提示  Notes',1239,117,19,'#fff',500,290,'center');
   label(ctx,'请将座位让给有需要的乘客',1239,158,17,'#285d72',400,285,'center');
   label(ctx,'Please offer your seat to those in need.',1239,184,11,'#426a78',400,280,'center');
 }
 
 function continuousIndicatorMap(ctx: Ctx, state: StudioState, time: number) {
-  if(state.presetId==='04A01'){foldedRouteMap(ctx,state,true,true,time);return;}
   paperMap(ctx,state,time,false);
   if (usesNeighborTriplet(state)) return;
   const stations=getRouteStations(state),current=stations.findIndex(s=>s.zh===state.nextStation.trim());
@@ -557,52 +698,62 @@ function continuousIndicatorMap(ctx: Ctx, state: StudioState, time: number) {
 
 function overdoor(ctx: Ctx, state: StudioState, time: number) {
   bezel(ctx, 1440, 260, 25);
-  const preset = getPreset(state.presetId);
+  if (state.serviceHold) {
+    serviceHoldLcd(ctx, state, 28, 27, 1384, 204);
+    return;
+  }
+  const preset = getDisplayPreset(state);
   if(preset.id==='01A06')localFiveStationMap(ctx,state);
-  else if(preset.id==='04A02')foldedRouteMap(ctx,state,true);
-  else if(preset.id==='08C04')foldedRouteMap(ctx,state,false);
-  else if(preset.id==='16A01')threeStationMap(ctx,state);
-  else if(['02A03','02A04','04A01','10A01','13A01'].includes(preset.id))continuousIndicatorMap(ctx,state,time);
+  else if(preset.id==='04A02'||preset.id==='08C04')foldedRouteMap(ctx,state);
+  else if(preset.id==='04A01')foldedRouteMap(ctx,state,true,time);
+  else if(preset.line==='16')threeStationMap(ctx,state);
+  else if(['02A03','02A04','10A01','13A01'].includes(preset.id))continuousIndicatorMap(ctx,state,time);
   else if (preset.style === 'lcd') lcdMap(ctx, state);
   else paperMap(ctx, state, time, preset.style === 'dots');
+  const operatingLine = getPreset(state.presetId).line;
+  if (operatingLine === '16' && preset.line !== '16')
+    label(ctx, getService16Name(state), 720, 248, 15, '#364b3e', 600, 300, 'center');
+  if (operatingLine === '4' && preset.line !== '4' && preset.id !== '08C04')
+    label(ctx, getRingDirection(state) + '运行', 720, 248, 15, '#364b3e', 600, 300, 'center');
 }
 
-function gangway(ctx: Ctx, state: StudioState, time: number) {
-  const preset = getPreset(state.presetId);
-  const profile = ledProfile(state), dual = isDualRow(state), height = getScreenSize('gangway', state).height;
-  if (isLegacyLine6(state) && !dual) { legacyGangway(ctx, state, time); return; }
+function gangway(ctx: Ctx, state: StudioState, time: number, frame?: FrameOptions) {
+  const preset = getDisplayPreset(state);
+  const profile = ledProfile(state), dual = isDualRow(state);
+  const { width, height } = getScreenSize('gangway', state);
+  if (isLegacyLine6(preset.id) && !dual) { legacyGangway(ctx, state, time, width, frame); return; }
   const modern = profile === 'modern-single' || profile === 'modern-dual';
   if (modern) {
     // A continuous glass fascia conceals the LED housing on the photographed newer cars.
-    const glass = ctx.createLinearGradient(0, 0, 1440, height);
+    const glass = ctx.createLinearGradient(0, 0, width, height);
     glass.addColorStop(0, '#0e1115'); glass.addColorStop(.4, '#040609'); glass.addColorStop(.72, '#13171c'); glass.addColorStop(1, '#07090b');
-    panel(ctx, 4, 4, 1432, height - 10, glass, 4);
-    line(ctx, 8, height - 8, 1432, height - 8, '#a1a8aa', 4);
+    panel(ctx, 4, 4, width - 8, height - 10, glass, 4);
     if (isAmberGlass(state)) {
-      drawGangwayLed(ctx, state, time, 52, 35, 1336, height - 72, preset.ledColor);
+      drawGangwayLed(ctx, state, time, 52, 35, width - 104, height - 72, undefined, frame);
     } else if (profile === 'modern-dual') {
       metroLogo(ctx, 78, height / 2, 37);
-      drawGangwayLed(ctx, state, time, 151, 35, 1224, height - 72, '#ff4b48');
-    } else drawGangwayLed(ctx, state, time, 52, 34, 1336, height - 70, '#ff5145');
+      drawGangwayLed(ctx, state, time, 151, 35, width - 216, height - 72, undefined, frame);
+    } else drawGangwayLed(ctx, state, time, 52, 34, width - 104, height - 70, undefined, frame);
     return;
   }
   if (profile === 'large-dual') {
-    panel(ctx, 8, 12, 1424, height - 24, '#121313', 4);
-    panel(ctx, 38, 20, 1364, height - 40, '#232621', 2);
+    panel(ctx, 8, 12, width - 16, height - 24, '#121313', 4);
+    panel(ctx, 38, 20, width - 76, height - 40, '#232621', 2);
     const active = MATRIX_09A02.active;
-    drawGangwayLed(ctx, state, time, active.x, active.y, active.width, active.height, '#ffd06a');
+    drawGangwayLed(ctx, state, time, active.x, active.y, width - active.x * 2, active.height, undefined, frame);
     return;
   }
-  bezel(ctx, 1440, height, 29);
+  bezel(ctx, width, height, 29);
   if (preset.gangwayDisplay === 'none' || preset.id === '06C01') {
-    label(ctx, '此车型早期未配置贯通道 LED', 720, 88, 25, '#7c8976', 500, 1100, 'center');
-    label(ctx, 'NO GANGWAY DISPLAY FITTED · EARLY CONFIGURATION', 720, 118, 12, '#8d9987', 500, 1100, 'center');
+    const labelWidth = Math.min(1100, width - 116);
+    label(ctx, '此车型早期未配置贯通道 LED', width / 2, 88, 25, '#7c8976', 500, labelWidth, 'center');
+    label(ctx, 'NO GANGWAY DISPLAY FITTED · EARLY CONFIGURATION', width / 2, 118, 12, '#8d9987', 500, labelWidth, 'center');
     return;
   }
-  panel(ctx, 32, 29, 1376, height - 61, '#343b32', 8);
-  panel(ctx, 38, 35, 1364, height - 73, '#040704', 5);
-  drawGangwayLed(ctx, state, time, 56, 41, 1328, height - 84, preset.ledColor);
-  label(ctx, '上海地铁  SHANGHAI METRO', 720, height - 14, 9, '#737d71', 600, 300, 'center');
+  panel(ctx, 32, 29, width - 64, height - 61, '#343b32', 8);
+  panel(ctx, 38, 35, width - 76, height - 73, '#040704', 5);
+  drawGangwayLed(ctx, state, time, 56, 41, width - 112, height - 84, undefined, frame);
+  label(ctx, '上海地铁  SHANGHAI METRO', width / 2, height - 14, 9, '#737d71', 600, 300, 'center');
 }
 
 function metroLogo(ctx: Ctx, x: number, y: number, radius: number) {
@@ -615,22 +766,69 @@ function metroLogo(ctx: Ctx, x: number, y: number, radius: number) {
   ctx.restore();
 }
 
-function backToBack(ctx: Ctx, state: StudioState, time: number) {
+function backToBack(ctx: Ctx, state: StudioState, time: number, frame?: FrameOptions) {
+  const { width } = getScreenSize('backToBack', state);
+  const normal = state.serviceHold ? SERVICE_HOLD_MESSAGE : buildMessageParts(state);
+  const messages = state.serviceHold ? normal
+    : {chinese:state.backToBackMessageZh || normal.chinese, english:state.backToBackMessageEn || normal.english};
+  if (state.backToBackStyle === 'single' || state.backToBackStyle === 'monitor') {
+    singleBackToBack(ctx, state, time, width, messages, frame);
+    return;
+  }
+  const center = width / 2;
   // A shallow trapezoid represents the lower face of the suspended double-sided cabinet.
   const metal = ctx.createLinearGradient(0, 0, 0, 360);
   metal.addColorStop(0, '#eff0ec'); metal.addColorStop(.12, '#9ba3a3'); metal.addColorStop(.25, '#e4e7e3'); metal.addColorStop(.75, '#a7aeab'); metal.addColorStop(1, '#d2d9d4');
-  ctx.fillStyle = metal; ctx.beginPath(); ctx.moveTo(17, 20); ctx.lineTo(1263, 20); ctx.lineTo(1190, 288); ctx.lineTo(90, 288); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#080a0d'; ctx.beginPath(); ctx.moveTo(36, 35); ctx.lineTo(1244, 35); ctx.lineTo(1178, 265); ctx.lineTo(102, 265); ctx.closePath(); ctx.fill();
-  const pole = ctx.createLinearGradient(617, 0, 661, 0);
+  ctx.fillStyle = metal; ctx.beginPath(); ctx.moveTo(17, 20); ctx.lineTo(width - 17, 20); ctx.lineTo(width - 90, 288); ctx.lineTo(90, 288); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#080a0d'; ctx.beginPath(); ctx.moveTo(36, 35); ctx.lineTo(width - 36, 35); ctx.lineTo(width - 102, 265); ctx.lineTo(102, 265); ctx.closePath(); ctx.fill();
+  const pole = ctx.createLinearGradient(center - 23, 0, center + 21, 0);
   pole.addColorStop(0, '#7a8586'); pole.addColorStop(.35, '#edf0ed'); pole.addColorStop(.62, '#b9c3be'); pole.addColorStop(1, '#6b7879');
-  ctx.fillStyle = pole; ctx.fillRect(620, 288, 40, 72);
-  ctx.fillStyle = '#a2ada8'; ctx.fillRect(609, 287, 62, 8);
+  ctx.fillStyle = pole; ctx.fillRect(center - 20, 288, 40, 72);
+  ctx.fillStyle = '#a2ada8'; ctx.fillRect(center - 31, 287, 62, 8);
   if (state.backToBackEnabled === false) return;
-  const normal = buildMessageParts(state);
-  drawGangwayLed(ctx, state, time, 139, 62, 1002, 175, '#ff4b48', {
-    dual: true, noArrow: true,
-    messages: { chinese: state.backToBackMessageZh || normal.chinese, english: state.backToBackMessageEn || normal.english },
-  });
+  drawGangwayLed(ctx, state, time, 139, 62, width - 278, 175, {
+    dual: true, scope: 'backToBack', messages,
+  }, frame);
+}
+
+function singleBackToBack(
+  ctx: Ctx, state: StudioState, time: number, width: number,
+  messages: NonNullable<LedOptions['messages']>, frame?: FrameOptions,
+) {
+  // 图三的银灰壳体、内收的黑色玻璃和红色单行点阵。尺寸按照片比例近似。
+  const metal = ctx.createLinearGradient(0, 20, 0, 305);
+  metal.addColorStop(0, '#daddd9');
+  metal.addColorStop(.23, '#8e9594');
+  metal.addColorStop(.31, '#d3d7d6');
+  metal.addColorStop(.79, '#939b9b');
+  metal.addColorStop(1, '#c6ccca');
+  ctx.beginPath();
+  ctx.moveTo(15, 33);
+  ctx.quadraticCurveTo(width * .5, -3, width - 15, 33);
+  ctx.quadraticCurveTo(width - 6, 42, width - 16, 58);
+  ctx.lineTo(width - 95, 303);
+  ctx.quadraticCurveTo(width * .5, 323, 95, 303);
+  ctx.lineTo(16, 58);
+  ctx.quadraticCurveTo(6, 42, 15, 33);
+  ctx.fillStyle = metal; ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(54, 91); ctx.lineTo(width - 54, 91);
+  ctx.lineTo(width - 110, 256); ctx.lineTo(110, 256); ctx.closePath();
+  ctx.fillStyle = '#0b0b0c'; ctx.fill();
+  ctx.strokeStyle = '#383b39'; ctx.lineWidth = 3; ctx.stroke();
+
+  const activeX = 107, activeY = 100, activeWidth = width - 214, activeHeight = 128;
+  const photoRows = 32, pitch = activeHeight / photoRows;
+  const monitorWidth = state.backToBackStyle === 'monitor'
+    ? Math.round(activeWidth * .15 / pitch) * pitch : 0;
+  if (state.backToBackEnabled !== false) {
+    drawGangwayLed(ctx, state, time, activeX + monitorWidth, activeY, activeWidth - monitorWidth, activeHeight,
+      {dual: false, photoSingle: true, scope:'backToBack', messages}, frame);
+  }
+  for (let index = 0; index < 6; index++) {
+    circle(ctx, 134 + (width - 268) * index / 5, 243, 2.7, '#343a39', '#171919', 1);
+  }
 }
 
 function videoFrame(ctx: Ctx, media: RenderMedia | undefined, x: number, y: number, w: number, h: number) {
@@ -652,61 +850,96 @@ function videoFrame(ctx: Ctx, media: RenderMedia | undefined, x: number, y: numb
   ctx.restore();
 }
 
+function serviceHoldLcd(ctx: Ctx, state: StudioState, x: number, y: number, w: number, h: number) {
+  panel(ctx, x, y, w, h, state.serviceHoldBackground ?? HOLD_TEXT_STYLE.background, 5);
+  const family = state.serviceHoldFont === 'mono' ? `Consolas, ${HEITI_FONT}`
+    : state.serviceHoldFont === 'serif' ? SERIF_FONT : HEITI_FONT;
+  const size = state.serviceHoldFontSize ?? HOLD_TEXT_STYLE.fontSize;
+  const insetX = Math.round(w * .055);
+  const insetY = Math.round(h * .085);
+  drawLcdText(ctx, { x: x + insetX, y: y + insetY, width: w - 2 * insetX, height: h - 2 * insetY }, [
+    { text: SERVICE_HOLD_MESSAGE.chinese, family, size, weight: 600 },
+    { text: SERVICE_HOLD_MESSAGE.english, family, size: size * .7 },
+  ], state.serviceHoldTextColor ?? HOLD_TEXT_STYLE.textColor, Math.min(32, h * .085));
+}
+
 function stationCard(ctx: Ctx, heading: string, headingEn: string, name: string, nameEn: string, x: number, y: number, w: number, h: number) {
   panel(ctx, x, y, w, h, '#fbfbf8', 7);
   const center = x + w / 2;
-  label(ctx, heading, center, y + 47, 37, '#111', 400, w - 25, 'center', HEITI_FONT);
-  label(ctx, headingEn, center, y + 76, 21, '#111', 400, w - 24, 'center', 'Arial, sans-serif');
-  label(ctx, name, center, y + h * .66, 38, '#111', 400, w - 20, 'center', HEITI_FONT);
-  label(ctx, nameEn, center, y + h * .66 + 31, 19, '#111', 400, w - 24, 'center', 'Arial, sans-serif');
+  const english = 'Arial, sans-serif';
+  const width = w - 24;
+  const headingTexts = [
+    { text: heading, family: HEITI_FONT, size: 37 },
+    { text: headingEn, family: english, size: 21 },
+  ];
+  const nameTexts = [
+    { text: name, family: HEITI_FONT, size: 38 },
+    { text: nameEn, family: english, size: 19 },
+  ];
+  if (headingTexts.every(text => lcdTextFits(ctx, text, width))) {
+    label(ctx, heading, center, y + 47, 37, '#111', 400, width, 'center', HEITI_FONT);
+    label(ctx, headingEn, center, y + 76, 21, '#111', 400, width, 'center', english);
+  } else drawLcdText(ctx, { x: x + 12, y: y + 9, width, height: 78 }, headingTexts, '#111', 4);
+  if (nameTexts.every(text => lcdTextFits(ctx, text, width))) {
+    label(ctx, name, center, y + h * .66, 38, '#111', 400, width, 'center', HEITI_FONT);
+    label(ctx, nameEn, center, y + h * .66 + 31, 19, '#111', 400, width, 'center', english);
+  } else drawLcdText(ctx, { x: x + 12, y: y + 93, width, height: h - 105 }, nameTexts, '#111', 8);
 }
 
 /** Shared TV correction: left video, white station cards, and a white safety ticker. */
-function tv(ctx: Ctx, state: StudioState, time: number, media?: RenderMedia) {
+function tv(ctx: Ctx, state: StudioState, time: number, media?: FrameOptions) {
   panel(ctx, 3, 3, 954, 534, '#111313', 7);
   panel(ctx, 8, 8, 944, 524, '#242626', 3);
+  if (state.serviceHold) {
+    serviceHoldLcd(ctx, state, 15, 15, 930, 510);
+    return;
+  }
   const x = 15, y = 15, videoWidth = 649, rightX = 670, cardWidth = 275;
   videoFrame(ctx, media, x, y, videoWidth, 452);
   const showTerminal = shouldShowTerminal(state);
   const ringService = getPreset(state.presetId).line === '4' && !showTerminal;
-  stationCard(ctx, state.stationLabel ?? '下一站', state.stationLabelEn ?? 'Next station', state.nextStation, state.nextStationEn, rightX, y, cardWidth, showTerminal || ringService ? 249 : 510);
+  stationCard(ctx, state.phase==='arriving'&&(state.stationLabel??'下一站')==='下一站'?'当前站':state.stationLabel??'下一站', state.phase==='arriving'&&/^next station$/i.test(state.stationLabelEn??'Next station')?'Current Station':state.stationLabelEn??'Next station', state.nextStation, state.nextStationEn, rightX, y, cardWidth, showTerminal || ringService ? 249 : 510);
   if (showTerminal || ringService) stationCard(ctx, state.terminalLabel ?? '终点站', state.terminalLabelEn ?? 'Terminal Station', ringService ? `${getRingDirection(state)}运行` : state.terminal, ringService ? getRingDirection(state)==='内圈'?'Inner Circle':'Outer Circle' : getTerminalEnglish(state), rightX, 270, cardWidth, 255);
   ctx.save(); round(ctx, x, 473, videoWidth, 52, 6); ctx.clip();
   ctx.fillStyle = '#fbfbf8'; ctx.fillRect(x, 473, videoWidth, 52);
   ctx.font = `400 30px ${HEITI_FONT}`;
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = '#111';
   const safety = '请先下后上，注意站台间隙；请将座位让给有需要的乘客；地铁内严禁乞讨、卖艺、兜售物品。';
-  const width = ctx.measureText(safety).width;
-  const period = width + 80;
-  const offset = Math.max(0, time) * Math.max(0, state.speed) % period;
-  for (let tx = -offset; tx < videoWidth; tx += period) ctx.fillText(safety, x + tx, 500);
+  const layout = layoutMarquee([ctx.measureText(safety).width], videoWidth, 80, 'inline');
+  for (const segment of visibleMarqueeSegments(layout, time, state.tvSpeed ?? state.speed, state.scrollStart, media)) {
+    ctx.fillText(safety, x + segment.x, 500);
+  }
   ctx.restore();
 }
 
-function inset(ctx: Ctx, x: number, y: number, w: number, scope: Exclude<ScreenScope, 'all'>, state: StudioState, time: number, media?: RenderMedia) {
+function inset(ctx: Ctx, x: number, y: number, w: number, scope: Exclude<ScreenScope, 'all'>, state: StudioState, time: number, media?: RenderMedia, maxHeight = Infinity) {
   const size = getScreenSize(scope, state);
-  ctx.save(); ctx.translate(x, y); ctx.scale(w / size.width, w / size.width);
+  const scale = Math.min(w / size.width, maxHeight / size.height);
+  ctx.save(); ctx.translate(x + (w - size.width * scale) / 2, y); ctx.scale(scale, scale);
   if (scope === 'overdoor') overdoor(ctx, state, time);
-  else if (scope === 'gangway') gangway(ctx, state, time);
-  else if (scope === 'backToBack') backToBack(ctx, state, time);
+  else if (scope === 'gangway') gangway(ctx, state, time, media);
+  else if (scope === 'backToBack') backToBack(ctx, state, time, media);
   else tv(ctx, state, time, media);
   ctx.restore();
 }
 
 function composite(ctx: Ctx, state: StudioState, time: number, media?: RenderMedia) {
   const preset = getPreset(state.presetId), route = getLine(preset.line);
+  const style = getDisplayPreset(state);
   const wall = ctx.createLinearGradient(0, 0, 0, 1080);
   wall.addColorStop(0, '#dce2d8'); wall.addColorStop(0.5, '#e8ebe3'); wall.addColorStop(1, '#cdd6cb');
   ctx.fillStyle = wall; ctx.fillRect(0, 0, 1920, 1080);
   line(ctx, 32, 0, 32, 1080, '#ffffff65', 2); line(ctx, 1888, 0, 1888, 1080, '#b2bead', 2);
   label(ctx, '上海地铁 · 车载乘客信息系统', 75, 49, 22, '#375541', 600);
-  label(ctx, `${preset.name}  /  ${preset.alias}`, 1844, 48, 17, '#6b7d6a', 500, 580, 'right');
+  const equipment = style.id === preset.id ? `${preset.name}  /  ${preset.alias}` : `${route.name} ${preset.name}  /  屏幕样式 ${style.name}`;
+  label(ctx, equipment, 1844, 48, 17, '#6b7d6a', 500, 580, 'right');
   label(ctx, '01  门上线路图', 79, 88, 13, '#61765f', 600);
   inset(ctx, 72, 103, 1776, 'overdoor', state, time);
   label(ctx, '02  贯通道信息屏', 79, 449, 13, '#61765f', 600);
-  inset(ctx, 72, 462, 1096, 'gangway', state, time);
+  const ledMaxHeight = 232;
+  inset(ctx, 72, 462, 1096, 'gangway', state, time, media, ledMaxHeight);
   label(ctx, '03  背靠背信息屏', 1207, 449, 13, '#61765f', 600);
-  inset(ctx, 1200, 462, 648, 'backToBack', state, time);
+  inset(ctx, 1200, 462, 648, 'backToBack', state, time, media, ledMaxHeight);
   label(ctx, '04  门旁电视', 79, 718, 13, '#61765f', 600);
   inset(ctx, 72, 731, 554, 'tv', state, time, media);
   panel(ctx, 651, 733, 1191, 309, '#f2f5ec', 8);
@@ -727,6 +960,22 @@ function composite(ctx: Ctx, state: StudioState, time: number, media?: RenderMed
   label(ctx, 'SHANGHAI METRO', 1807, 1022, 10, '#8b9986', 600, 170, 'right');
 }
 
+/** 采用实际绘制用的字宽、间距和点阵区域计算滚动一遍的时长。静态画面返回 0。 */
+export function getAdaptiveVisualDuration(state: StudioState, scope: ScreenScope): number {
+  if (scope === 'overdoor' || typeof document === 'undefined') return 0;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return 0;
+  const display = displayState(state);
+  let duration = 0;
+  const options: FrameOptions = { measureMarquee: seconds => { duration = Math.max(duration, seconds); } };
+  if (scope === 'all' || scope === 'gangway') gangway(ctx, display, 0, options);
+  if (scope === 'all' || scope === 'backToBack') backToBack(ctx, display, 0, options);
+  if (scope === 'all' || scope === 'tv') tv(ctx, display, 0, options);
+  return duration;
+}
+
 /** Draw a frame using only project state and elapsed seconds, shared by playback and export. */
 export function renderScreen(canvas: HTMLCanvasElement, state: StudioState, time: number, scope: ScreenScope, media?: RenderMedia): void {
   state = displayState(state);
@@ -742,8 +991,8 @@ export function renderScreen(canvas: HTMLCanvasElement, state: StudioState, time
   ctx.save();
   if (scope === 'all') composite(ctx, state, seconds, media);
   else if (scope === 'overdoor') overdoor(ctx, state, seconds);
-  else if (scope === 'gangway') gangway(ctx, state, seconds);
-  else if (scope === 'backToBack') backToBack(ctx, state, seconds);
+  else if (scope === 'gangway') gangway(ctx, state, seconds, media);
+  else if (scope === 'backToBack') backToBack(ctx, state, seconds, media);
   else tv(ctx, state, seconds, media);
   ctx.restore();
 }
