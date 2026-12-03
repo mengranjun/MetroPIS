@@ -13,6 +13,8 @@
 | [`package-lock.json`](package-lock.json) | 锁定 npm 依赖的精确版本，供 npm ci 重现安装。 |
 | [`playwright.config.ts`](playwright.config.ts) | 配置 Chrome 端到端测试、预览服务器和超时。 |
 | [`README.md`](README.md) | 介绍启动、车型与屏幕功能、音频编辑和视频导出。 |
+| [`LICENSE`](LICENSE) | 项目原创代码的 0BSD 许可证正文。 |
+| [`ASSET-LICENSES.md`](ASSET-LICENSES.md) | 列出采用 CC0 1.0 的素材，并说明第三方内容的授权范围。 |
 | [`FILES.md`](FILES.md) | 索引源码、配置、测试、资料及留存样例。 |
 | [`tsconfig.json`](tsconfig.json) | 定义 TypeScript 的严格检查、模块解析和编译范围。 |
 | [`vite.config.ts`](vite.config.ts) | 配置 Vite 及 React 插件。 |
