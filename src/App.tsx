@@ -4,7 +4,7 @@ import { ArrowDownToLine, ArrowLeft, ArrowLeftRight, ArrowRight, AudioLines, Boo
 import { DEFAULT_STATE, LINES, PRESETS, TERMINAL_ARRIVAL_DEFAULTS, TERMINAL_NEXT_DEFAULTS, buildMessage, buildMessageParts, getOrdinaryAnnouncementTemplates, isLegacyLine6, isTerminalAnnouncement, getInStationTransferLines, getExitTransferLines, getLine, getPreset, getDisplayPreset, getTerminalEnglish, getRouteStations, getAdjacentStations, getRingDirection, shouldShowTerminal, parseProject, selectDisplayPreset, selectPreset, followsRouteTerminal, selectRouteDirection } from './data';
 import { TRAIN_NICKNAMES } from './nicknames';
 import { ARROW_DIMENSION_LIMITS, BACK_SCREEN_STYLES, HOLD_TEXT_STYLE, LED_WIDTHS, LEGACY_LED_LIMITS, LEGACY_STAGE_LABELS, type ArrowDimension, type LegacyLedStageKind, type OrdinaryAnnouncementTemplates, type ScreenScope, type StudioState } from './model';
-import { getLedArrowDefaults, getLedTextColor, getScreenSize, renderScreen } from './renderer';
+import { getAdaptiveVisualDuration, getLedArrowDefaults, getLedTextColor, getScreenSize, renderScreen } from './renderer';
 import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration, exportVideo, type ExportSettings } from './export';
 import { advancePlayback, playbackPosition } from './playback';
 import { getMarqueePause } from './marquee';
@@ -139,6 +139,12 @@ export default function App() {
   const audioSeconds = audioMetadata && audioMetadata.file === activeAudioFile ? audioMetadata.seconds : 0;
   const exportDuration = useMemo(() => exportOpen ? estimateExportDuration(state, scope, exportSettings, audioSeconds) : 0,
     [exportOpen, state, scope, exportSettings, audioSeconds]);
+  const previewDuration = useMemo(() => {
+    if (!state.legacyAnnouncement || state.serviceHold || !state.legacyStageSeconds) return state.duration;
+    const legacyDuration = Math.max(
+      getAdaptiveVisualDuration(state, 'gangway'), getAdaptiveVisualDuration(state, 'backToBack'));
+    return Math.max(state.duration, Math.ceil(legacyDuration));
+  }, [state]);
   const phaseQueueName=state.phase==='arriving'?'到站播报队列':'预备播报队列';
   const routeStations=getRouteStations(state);
   const terminalFollowsDirection = followsRouteTerminal(state);
@@ -150,7 +156,7 @@ export default function App() {
   const stationOptions=[...new Map((line.branches?.flatMap(b=>b.stations)??line.stations).map(s=>[s.zh,s])).values()];
   const adjacent=getAdjacentStations(state);
   const customNeighbors=state.neighborMode==='custom'||!routeStations.some(s=>s.zh===state.nextStation.trim());
-  const position = playbackPosition(time,state.duration,state.loop);
+  const position = playbackPosition(time,previewDuration,state.loop);
   const update = (patch: Partial<StudioState>) => setState(s => ({ ...s, ...patch }));
   function updateLegacyDuration(kind:LegacyLedStageKind, seconds:number|undefined) {
     setState(current => {
@@ -178,7 +184,7 @@ export default function App() {
     let raf = 0; let previous = performance.now(); let lastDraw = 0; let lastMediaSync = 0;
     const tick = (now: number) => {
       const delta = (now - previous) / 1000; previous = now;
-      const next = advancePlayback(timeRef.current,delta,state.duration,state.loop);
+      const next = advancePlayback(timeRef.current,delta,previewDuration,state.loop);
       timeRef.current = next.elapsed;
       if (next.finished) {setTime(next.elapsed);setPlaying(false);return;}
       if (now - lastMediaSync >= 250) {
@@ -195,10 +201,10 @@ export default function App() {
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
-  }, [playing, state.duration, state.loop,state.sound,activeAudioFile]);
+  }, [playing, previewDuration, state.loop,state.sound,activeAudioFile]);
   useEffect(() => {
-    if (!state.loop && timeRef.current > state.duration) seek(state.duration);
-  }, [state.duration,state.loop]);
+    if (!state.loop && timeRef.current > previewDuration) seek(previewDuration);
+  }, [previewDuration,state.loop]);
   useEffect(() => {
     const controller = new AbortController(); let source:{element:HTMLVideoElement;dispose:()=>void}|undefined;
     setVideo(null);
@@ -263,7 +269,7 @@ export default function App() {
     tell('系统合成语音试听 · 非上海地铁原声');
   }
   function togglePlay() {
-    if (!state.loop && timeRef.current >= state.duration) seek(0);
+    if (!state.loop && timeRef.current >= previewDuration) seek(0);
     setPlaying(!playing);
   }
   function changePreset(id: string) { setState(s => selectPreset(s, id)); seek(0); }
@@ -463,7 +469,7 @@ export default function App() {
             </Field>}
             <div className="section-divider"/>
             <div className="section-title"><Clock3 size={17}/><h3>动画与时间</h3></div>
-            <Field label={`动画时长 · ${state.duration} 秒`} hint="用于预览时间轴和自定义导出。"><input aria-label="动画时长" type="range" min={3} max={120} value={state.duration} onChange={e => update({duration:+e.target.value})}/><div className="range-ends"><span>3 秒</span><span>120 秒</span></div></Field>
+            <Field label={`动画时长 · ${state.duration} 秒`} hint={previewDuration > state.duration ? `预览已延长至 ${previewDuration} 秒，以播完老老八的各段文案。自定义导出使用上方时长。` : '用于预览时间轴和自定义导出。'}><input aria-label="动画时长" type="range" min={3} max={120} value={state.duration} onChange={e => update({duration:+e.target.value})}/><div className="range-ends"><span>3 秒</span><span>120 秒</span></div></Field>
             <Field label="连接处滚动速度（px/s）"><NumericInput label="滚动速度" value={state.speed} min={1} max={800} onChange={speed=>update({speed})}/></Field>
             <Field label="电视滚动速度（px/s）"><NumericInput label="电视滚动速度" value={state.tvSpeed ?? state.speed} min={1} max={800} onChange={tvSpeed=>update({tvSpeed})}/></Field>
             <Field label="背靠背滚动速度（px/s）"><NumericInput label="背靠背滚动速度" value={state.backToBackSpeed ?? state.speed} min={1} max={800} onChange={backToBackSpeed=>update({backToBackSpeed})}/></Field>
@@ -610,9 +616,9 @@ export default function App() {
             <section className="preview-card back-to-back-card"><div className="card-heading"><div><span className="screen-number">04</span><h3>立柱背靠背显示屏</h3><span className="hardware-tag">{displayPreset.backToBackDisplay==='present'?'双面 LED · 实拍参考':'双面 LED · 可选模拟'}</span><select className="back-style-select" aria-label="背靠背屏幕样式" value={state.backToBackStyle ?? 'dual'} onChange={e => {update({backToBackStyle:e.target.value as StudioState['backToBackStyle']});seek(0);}}>{Object.entries(BACK_SCREEN_STYLES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></div><button className="icon-button" aria-label="放大背靠背屏幕" onClick={()=>setFocus('backToBack')}><Expand size={15}/></button></div><div className="screen-stage back-to-back-stage">{state.backToBackEnabled!==false?<Screen state={state} time={time} scope="backToBack"/>:<div className="disabled-screen"><p>背靠背屏已关闭</p><button className="button secondary" onClick={()=>update({backToBackEnabled:true})}>开启背靠背屏</button></div>}</div><div className="card-caption"><span className="caption-dot"/>{displayPreset.backToBackDisplay==='present'?'按用户参考模拟双面外壳，屏幕内容同步报站':'独立双面屏模拟；该车型的实际安装情况仍待核验'}<span>{state.backToBackSpeed ?? state.speed} px/s</span></div></section>
             <div className="approximation-note"><Info size={13}/><span>屏幕外观按用户实拍及资料分型；未经核验的字库、改造版本和可选模块继续标明示意。</span></div>
           </div>
-          {inspector && <aside className="inspector"><div className="inspector-heading"><Radio size={16}/><h3>场景信息</h3></div><div className="train-illustration"><div className="mini-train" style={{'--line-color':line.color} as React.CSSProperties}><div className="train-windows"><i/><i/><i/><i/></div><div className="train-stripe"/><div className="train-wheels"><i/><i/></div></div><div className="track"/></div><div className="inspector-train"><span className="line-pill" style={{background:line.color}}>{line.name}</span><h2>{preset.line === '22' ? preset.name : preset.id}</h2><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'}</p><small className="train-alias">{preset.alias}</small></div><dl className="info-list">{state.displayPresetId && <div><dt>屏幕样式</dt><dd>{getLine(displayPreset.line).name} · {displayPreset.name}</dd></div>}<div><dt>行车方向</dt><dd>{state.direction}</dd></div><div><dt>{state.phase==='arriving'?'到站':'下一站'}</dt><dd>{state.nextStation || '—'}</dd></div><div><dt>开门方向</dt><dd>{state.doorSide === 'right' ? '右侧' : '左侧'}{state.doorSide === 'right' ? <ArrowRight size={12}/> : <ArrowLeft size={12}/>}</dd></div><div><dt>动画时长</dt><dd>{state.duration} 秒</dd></div><div><dt>音源</dt><dd>{!state.sound ? '已静音' : appliedQueue ? phaseQueueName : audioFile ? '导入音源' : '系统语音试听'}</dd></div></dl><div className="inspector-divider"/><span className="tiny-label">当前滚动文案</span><p className="message-preview">{buildMessage(state)}</p><button className="inspector-link" onClick={() => {setTab('scene'); setAdvanced(true);}}>编辑完整文案<ChevronRight size={13}/></button><div className="fidelity-label"><span/>雏形模拟<span>{displayPreset.gangwayDisplay === 'none' ? 'EARLY · NO LED' : displayPreset.gangwayDisplay === 'unverified' ? 'PIS · UNVERIFIED' : displayPreset.style === 'paper' ? 'PAPER + LED' : displayPreset.style === 'dots' ? 'DOT + LED' : 'LCD + LED'}</span></div></aside>}
+          {inspector && <aside className="inspector"><div className="inspector-heading"><Radio size={16}/><h3>场景信息</h3></div><div className="train-illustration"><div className="mini-train" style={{'--line-color':line.color} as React.CSSProperties}><div className="train-windows"><i/><i/><i/><i/></div><div className="train-stripe"/><div className="train-wheels"><i/><i/></div></div><div className="track"/></div><div className="inspector-train"><span className="line-pill" style={{background:line.color}}>{line.name}</span><h2>{preset.line === '22' ? preset.name : preset.id}</h2><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'}</p><small className="train-alias">{preset.alias}</small></div><dl className="info-list">{state.displayPresetId && <div><dt>屏幕样式</dt><dd>{getLine(displayPreset.line).name} · {displayPreset.name}</dd></div>}<div><dt>行车方向</dt><dd>{state.direction}</dd></div><div><dt>{state.phase==='arriving'?'到站':'下一站'}</dt><dd>{state.nextStation || '—'}</dd></div><div><dt>开门方向</dt><dd>{state.doorSide === 'right' ? '右侧' : '左侧'}{state.doorSide === 'right' ? <ArrowRight size={12}/> : <ArrowLeft size={12}/>}</dd></div><div><dt>动画时长</dt><dd>{previewDuration} 秒</dd></div><div><dt>音源</dt><dd>{!state.sound ? '已静音' : appliedQueue ? phaseQueueName : audioFile ? '导入音源' : '系统语音试听'}</dd></div></dl><div className="inspector-divider"/><span className="tiny-label">当前滚动文案</span><p className="message-preview">{buildMessage(state)}</p><button className="inspector-link" onClick={() => {setTab('scene'); setAdvanced(true);}}>编辑完整文案<ChevronRight size={13}/></button><div className="fidelity-label"><span/>雏形模拟<span>{displayPreset.gangwayDisplay === 'none' ? 'EARLY · NO LED' : displayPreset.gangwayDisplay === 'unverified' ? 'PIS · UNVERIFIED' : displayPreset.style === 'paper' ? 'PAPER + LED' : displayPreset.style === 'dots' ? 'DOT + LED' : 'LCD + LED'}</span></div></aside>}
         </div>
-        <footer className="transport"><div className="playback-buttons"><button className="icon-button" aria-label="从头播放" onClick={() => seek(0)}><RotateCcw size={17}/></button><button className="play-button" aria-label={playing ? '暂停' : '播放'} onClick={togglePlay}>{playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className={`icon-button ${state.loop ? 'active' : ''}`} aria-label="切换循环播放" title="循环播放" onClick={() => update({loop:!state.loop})}><RotateCcw size={16}/></button></div><span className="timecode">{formatTime(position)}<small> / {formatTime(state.duration)}</small></span><div className="timeline"><input aria-label="播放进度" type="range" min={0} max={state.duration} step={.01} value={position} onChange={e => seek(+e.target.value)} style={{'--progress':`${position/state.duration*100}%`} as React.CSSProperties}/><div><span>00:00</span><span>{formatTime(state.duration / 2)}</span><span>{formatTime(state.duration)}</span></div></div><button className="icon-button sound-control" aria-label={state.sound ? '关闭声音' : '开启声音'} onClick={() => update({sound:!state.sound})}>{state.sound ? <Volume2 size={19}/> : <VolumeX size={19}/>}</button><span className="fps-label">30 FPS</span></footer>
+        <footer className="transport"><div className="playback-buttons"><button className="icon-button" aria-label="从头播放" onClick={() => seek(0)}><RotateCcw size={17}/></button><button className="play-button" aria-label={playing ? '暂停' : '播放'} onClick={togglePlay}>{playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}</button><button className={`icon-button ${state.loop ? 'active' : ''}`} aria-label="切换循环播放" title="循环播放" onClick={() => update({loop:!state.loop})}><RotateCcw size={16}/></button></div><span className="timecode">{formatTime(position)}<small> / {formatTime(previewDuration)}</small></span><div className="timeline"><input aria-label="播放进度" type="range" min={0} max={previewDuration} step={.01} value={position} onChange={e => seek(+e.target.value)} style={{'--progress':`${position/previewDuration*100}%`} as React.CSSProperties}/><div><span>00:00</span><span>{formatTime(previewDuration / 2)}</span><span>{formatTime(previewDuration)}</span></div></div><button className="icon-button sound-control" aria-label={state.sound ? '关闭声音' : '开启声音'} onClick={() => update({sound:!state.sound})}>{state.sound ? <Volume2 size={19}/> : <VolumeX size={19}/>}</button><span className="fps-label">30 FPS</span></footer>
         <div className="bottom-line"><span>SHANGHAI METRO PIS STUDIO</span><button onClick={() => setShowSources(true)}><CircleHelp size={12}/>使用说明与资料</button><span>每一站，都有自己的故事。</span></div>
       </main>
     </div>
@@ -620,7 +626,7 @@ export default function App() {
     <input type="file" accept="audio/*" ref={audioInput} hidden onChange={e => { const file=e.target.files?.[0]; if (file) { if (file.size > 100*1024*1024) tell('音源文件不能超过 100 MB'); else { setAppliedQueue(null);setAudioFile(file); update({sound:true}); tell('音源已导入，播放前可先试听。'); } } e.target.value=''; }}/>
     <input type="file" accept="video/*" ref={videoInput} hidden onChange={e => {const file=e.target.files?.[0];if (file) {if (file.size > 100*1024*1024) tell('视频文件不能超过 100 MB'); else {setVideoFile(file);tell('已选择电视视频，加载后可播放；节目声音不会混入报站音轨。');}}e.target.value='';}}/>
     {notice && <div className="toast" role="status"><Info size={17}/>{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={15}/></button></div>}
-    {focus && <div className="modal-backdrop" onClick={() => setFocus(null)}><section role="dialog" aria-modal="true" aria-label="单屏放大" className="focus-modal" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">FOCUSED PREVIEW</span><h2>{scopeNames[focus]}</h2></div><button className="icon-button" aria-label="关闭放大" onClick={() => setFocus(null)}><X size={20}/></button></div><Screen state={state} time={time} scope={focus} video={video}/><div className="focus-footer"><button className="button secondary" onClick={togglePlay}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? '暂停' : '播放'}</button><span>{formatTime(position)} / {formatTime(state.duration)}</span><button className="button primary" onClick={() => {setScope(focus); setFocus(null); setExportOpen(true);}}><Download size={15}/>导出此屏幕</button></div></section></div>}
+    {focus && <div className="modal-backdrop" onClick={() => setFocus(null)}><section role="dialog" aria-modal="true" aria-label="单屏放大" className="focus-modal" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">FOCUSED PREVIEW</span><h2>{scopeNames[focus]}</h2></div><button className="icon-button" aria-label="关闭放大" onClick={() => setFocus(null)}><X size={20}/></button></div><Screen state={state} time={time} scope={focus} video={video}/><div className="focus-footer"><button className="button secondary" onClick={togglePlay}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? '暂停' : '播放'}</button><span>{formatTime(position)} / {formatTime(previewDuration)}</span><button className="button primary" onClick={() => {setScope(focus); setFocus(null); setExportOpen(true);}}><Download size={15}/>导出此屏幕</button></div></section></div>}
     {exportOpen && <div className="modal-backdrop">
       <section role="dialog" aria-modal="true" aria-label="导出视频" className="export-modal">
         <div className="modal-heading">

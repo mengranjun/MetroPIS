@@ -127,3 +127,20 @@ test('老老八单屏自适应导出的 MP4 时长等于自定义段长之和', 
   ], { encoding:'utf8', windowsHide:true });
   expect(Math.abs(Number(value.trim()) - 3.5)).toBeLessThan(.15);
 });
+
+test('老老八分段合计超过动画时长时，预览时间轴覆盖完整一轮', async ({ page }) => {
+  await openLegacyControls(page);
+  await setNumber(page, '终点提示时长', '20');
+  await setNumber(page, '下一站时长', '20');
+  await setNumber(page, '英文时长', '5');
+
+  const timeline = page.getByRole('slider', {name:'播放进度', exact:true});
+  await expect(timeline).toHaveAttribute('max', '45');
+  await timeline.fill('42');
+  await expect(timeline).toHaveValue('42');
+
+  await page.getByRole('button', {name:'放大连接处屏幕', exact:true}).click();
+  await page.getByRole('button', {name:'导出此屏幕', exact:true}).click();
+  await page.getByLabel('导出时长模式', {exact:true}).selectOption('custom');
+  await expect(page.getByRole('dialog')).toContainText('30 秒 · 60 FPS');
+});

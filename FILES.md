@@ -98,6 +98,7 @@
 | [`led-modes.e2e.ts`](tests/led-modes.e2e.ts) | 验证新背靠背样式、分段播报和滚动停留提示。 |
 | [`led-sequence.test.ts`](tests/led-sequence.test.ts) | 验证分段播报文案、语言筛选和滚动时序。 |
 | [`led-text-color.e2e.ts`](tests/led-text-color.e2e.ts) | 验证两块 LED 的字色设置、复原、保存与真实视频导出。 |
+| [`legacy-controls.e2e.ts`](tests/legacy-controls.e2e.ts) | 验证老老八的独立间距、分段时长、项目存档和自适应导出。 |
 | [`line22.test.ts`](tests/line22.test.ts) | 检查 22 号线站序、临时车型及音频素材命名元数据。 |
 | [`marquee-v11.e2e.ts`](tests/marquee-v11.e2e.ts) | 测试各屏滚动速度、空白起点、双行对齐及段间停顿。 |
 | [`marquee.test.ts`](tests/marquee.test.ts) | 校验滚动布局的测宽、防重叠、清屏、重复周期及暂停。 |
