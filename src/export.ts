@@ -2,6 +2,7 @@
 import type { ScreenScope, StudioState } from './model';
 import { getAdaptiveVisualDuration, getScreenSize, renderScreen, type RenderMedia } from './renderer';
 import { createVideoSource } from './video';
+import { IS_PAGES_BUILD } from './deployment';
 
 export interface ExportOptions {
   state: StudioState;
@@ -65,7 +66,7 @@ async function responseError(response: Response): Promise<Error> {
   return new Error(`导出服务响应异常（${response.status}），请确认本地服务正在运行。`);
 }
 
-/** Real-time Canvas capture followed by local FFmpeg encoding. No sound is sent to speakers. */
+/** 录制 Canvas 与混入的音频。本地版再用 FFmpeg 转码。 */
 export async function exportVideo({ state, scope, audioFile, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
   checkCancelled(signal);
   const snapshot = { ...state };
@@ -104,17 +105,19 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
   };
 
   try {
-    onProgress(0, '正在检查本地 FFmpeg…');
-    let health: Response;
-    try { health = await fetch('/api/health', { signal, cache: 'no-store' }); }
-    catch (error) {
+    if (!IS_PAGES_BUILD) {
+      onProgress(0, '正在检查本地 FFmpeg…');
+      let health: Response;
+      try { health = await fetch('/api/health', { signal, cache: 'no-store' }); }
+      catch (error) {
+        checkCancelled(signal);
+        throw new Error('无法连接本地导出服务，请通过 npm run dev 或 npm start 启动工作台。', { cause: error });
+      }
+      if (!health.ok) throw await responseError(health);
+      const capability = await health.json() as { ffmpeg?: boolean };
+      if (!capability.ffmpeg) throw new Error('未找到 FFmpeg。请安装 FFmpeg，或设置 FFMPEG_PATH 后重新启动工作台。');
       checkCancelled(signal);
-      throw new Error('无法连接本地导出服务，请通过 npm run dev 或 npm start 启动工作台。', { cause: error });
     }
-    if (!health.ok) throw await responseError(health);
-    const capability = await health.json() as { ffmpeg?: boolean };
-    if (!capability.ffmpeg) throw new Error('未找到 FFmpeg。请安装 FFmpeg，或设置 FFMPEG_PATH 后重新启动工作台。');
-    checkCancelled(signal);
     if (typeof MediaRecorder === 'undefined') throw new Error('此浏览器不支持视频录制，请使用新版 Chrome 或 Edge。');
     if (document.hidden) throw new Error('请保持工作台页面在前台后开始导出。');
 
@@ -284,6 +287,10 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
 
     await disposeMedia();
     checkCancelled(signal);
+    if (IS_PAGES_BUILD) {
+      onProgress(1, 'WebM 导出完成');
+      return recording;
+    }
     onProgress(0.8, '正在上传并转换 MP4，请稍候…');
     let converted: Response;
     try {

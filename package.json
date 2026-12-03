@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node server/index.mjs",
     "build": "tsc -b && vite build",
+    "build:pages": "tsc -b && vite build --mode pages",
     "start": "node server/index.mjs --production",
     "test": "vitest run",
     "test:e2e": "playwright test"

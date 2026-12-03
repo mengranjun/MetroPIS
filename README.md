@@ -1,6 +1,6 @@
 # 沪上 PIS · 上海地铁车厢报站工作台
 
-一个本地运行的上海地铁PIS屏模拟器。
+一个支持本地运行和 GitHub Pages 静态部署的上海地铁 PIS 屏模拟器。
 
 [项目文件索引](FILES.md)
 
@@ -18,6 +18,13 @@ npm.cmd run dev
 浏览器访问 http://127.0.0.1:5173 ，推荐 Chrome / Edge。终端关闭后服务结束。
 
 首次搬到其他电脑需要 Node.js 20.19+（或 22.12+）和 FFmpeg，并先执行 `npm.cmd ci`。FFmpeg 加入 PATH，或设置环境变量 `FFMPEG_PATH` 指向 `ffmpeg.exe`。编辑预览无需 FFmpeg，MP4 导出需要。
+
+## 发布到 GitHub Pages
+
+1. 将 `Index` 分支推送到目标 GitHub 仓库。在仓库的 **Settings → Pages → Build and deployment** 中，将 **Source** 设为 **GitHub Actions**。若 `github-pages` 环境设置了可部署分支，需允许 `Index`。 [GitHub Pages 发布设置](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+2. 推送到 `Index` 时，`Deploy to GitHub Pages` 工作流会安装依赖、构建并发布 `dist/`。若首次推送时 Pages 尚未启用，启用后可在 **Actions** 里重新运行该次部署。发布成功后，可从 **Settings → Pages** 打开站点地址。
+
+本地可执行 `npm run build:pages`，再用 `npx vite preview` 预览静态版。产物使用相对资源路径，适用于仓库子路径。在线版支持编辑预览、项目导入导出、音频素材与队列，以及浏览器 WebM 导出。MP4 转码和生成站点替代语音 WAV 需要本地运行的版本。
 
 ## 当前能力
 

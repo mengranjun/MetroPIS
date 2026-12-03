@@ -7,6 +7,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [`.gitignore`](.gitignore) | 排除依赖、构建缓存、临时目录和自动化测试输出。 |
+| [`pages.yml`](.github/workflows/pages.yml) | 将 Index 分支构建为静态站点并发布到 GitHub Pages。 |
 | [`index.html`](index.html) | 网页入口，提供中文页面元信息与 React 应用挂载节点。 |
 | [`package.json`](package.json) | 声明 npm 脚本、运行依赖和开发依赖。 |
 | [`package-lock.json`](package-lock.json) | 锁定 npm 依赖的精确版本，供 npm ci 重现安装。 |
@@ -29,9 +30,10 @@
 | [`catalog.ts`](src/catalog.ts) | 记录列车型号、所属线路和历史状态，供车型菜单使用。 |
 | [`data.ts`](src/data.ts) | 汇总线路和车型，生成报站文案，解析并校验项目参数。 |
 | [`data.test.ts`](src/data.test.ts) | 验证报站句式、跨车型屏幕样式和项目 JSON 兼容性。 |
+| [`deployment.ts`](src/deployment.ts) | 标识 GitHub Pages 静态构建，供音频和视频功能选择运行方式。 |
 | [`display-profiles.ts`](src/display-profiles.ts) | 记录各车型的 LED 行数、实拍特征、开门箭头位置及屏幕形式。 |
 | [`exit-transfers.ts`](src/exit-transfers.ts) | 定义五个出站换乘站的线路组合以及方向例外。 |
-| [`export.ts`](src/export.ts) | 计算自适应或自定义时长，按选定帧率录制并混入音源，再提交后端转码。 |
+| [`export.ts`](src/export.ts) | 按选定时长和帧率录制画面并混入音源，提供网页 WebM 和本地 MP4 导出。 |
 | [`led-font.ts`](src/led-font.ts) | 提供 09A02 使用的七行英文字模及点阵绘制方法。 |
 | [`lcd-text.ts`](src/lcd-text.ts) | 测量并换行 LCD 长站名及双语停留提示。 |
 | [`led-sequence.ts`](src/led-sequence.ts) | 生成老老八模式的停留与分段滚动时序。 |
@@ -103,6 +105,7 @@
 | [`marquee-v11.e2e.ts`](tests/marquee-v11.e2e.ts) | 测试各屏滚动速度、空白起点、双行对齐及段间停顿。 |
 | [`marquee.test.ts`](tests/marquee.test.ts) | 校验滚动布局的测宽、防重叠、清屏、重复周期及暂停。 |
 | [`ordinary-announcements.test.ts`](tests/ordinary-announcements.test.ts) | 验证普通报站模板按运营车型保存、占位符展开、终点站优先级和旧档兼容。 |
+| [`pages-static.e2e.ts`](tests/pages-static.e2e.ts) | 在纯静态子路径验证网页预览、项目设置保存和实际 WebM 下载。 |
 | [`phase-playback-v10.e2e.ts`](tests/phase-playback-v10.e2e.ts) | 切换实际报站队列，验证站名替代语音和 MP4 音轨。 |
 | [`photo-corrections.e2e.ts`](tests/photo-corrections.e2e.ts) | 对照 06C02／06C03 的 LED 和电视显示，检查播放和导出。 |
 | [`render-v6.e2e.ts`](tests/render-v6.e2e.ts) | 验证各车型的双语动画、箭头模式、琥珀色玻璃和字形清晰度。 |

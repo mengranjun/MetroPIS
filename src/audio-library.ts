@@ -1,5 +1,6 @@
 /** 在 IndexedDB 保存音频素材和队列，并解码、选取及混合适用片段。 */
 import { LINES, PRESETS } from './data';
+import { IS_PAGES_BUILD } from './deployment';
 
 export type AudioMetadata = {
   line: string;
@@ -275,7 +276,7 @@ function stationMismatch(item: AudioQueueItem, context: AudioQueueContext): bool
 /** Select a scene without rewriting legacy items or mutating the persisted queue. */
 export function resolveAudioQueue(queue: readonly AudioQueueItem[], context: AudioQueueContext): AudioQueueItem[] {
   return queue.filter(item => item.enabled && (item.phase ?? 'next') === context.phase &&
-    (!stationMismatch(item, context) || item.mismatch === 'speak'));
+    (!stationMismatch(item, context) || !IS_PAGES_BUILD && item.mismatch === 'speak'));
 }
 
 export function removeAudioAsset(state: AudioLibraryState, assetId: string): AudioLibraryState {

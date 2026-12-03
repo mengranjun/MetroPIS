@@ -13,8 +13,10 @@ import { createVideoSource } from './video';
 import { AudioWorkbench } from './AudioWorkbench';
 import { renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
 import { useQueueAudio, type AppliedQueueAudio } from './use-queue-audio';
+import { IS_PAGES_BUILD } from './deployment';
 
 const STORAGE_KEY = 'sh-pis-studio-v1';
+const VIDEO_EXPORT_FORMAT = IS_PAGES_BUILD ? 'WebM' : 'MP4';
 const ANNOUNCEMENT_TEMPLATE_FIELDS = [
   ['nextZh', '下一站中文模板'],
   ['nextEn', '下一站英文模板'],
@@ -177,7 +179,10 @@ export default function App() {
     const {gangwayWidth, backToBackWidth, ...autosaved} = state;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(autosaved));
   }, [state]);
-  useEffect(() => { fetch('/api/health').then(r => r.json()).then(r => setBackend(Boolean(r.ffmpeg))).catch(() => setBackend(false)); }, []);
+  useEffect(() => {
+    if (IS_PAGES_BUILD) return;
+    fetch('/api/health').then(r => r.json()).then(r => setBackend(Boolean(r.ffmpeg))).catch(() => setBackend(false));
+  }, []);
   useEffect(() => { if (!notice) return; const id = setTimeout(() => setNotice(''), 6000); return () => clearTimeout(id); }, [notice]);
   useEffect(() => {
     if (!playing) return;
@@ -334,8 +339,8 @@ export default function App() {
       if(appliedQueue&&state.sound){setExportStage('正在准备当前场景音源');exportAudio=resolveAudioQueue(appliedQueue.library.queue,queueContext).length?await renderAudioQueue(appliedQueue.library.assets,appliedQueue.library.queue,controller.signal,undefined,queueContext):null;}
       const blob = await exportVideo({ state: { ...state }, scope, audioFile:exportAudio, videoFile, settings:exportSettings,
         signal: controller.signal, onProgress: (value, stage) => { setProgress(value); setExportStage(stage); } });
-      saveBlob(blob, `上海地铁-${state.presetId}-${state.nextStation.replace(/[\\/:*?"<>|]/g,'')}-${scope}.mp4`);
-      tell('MP4 已生成并开始下载'); setExportOpen(false);
+      saveBlob(blob, `上海地铁-${state.presetId}-${state.nextStation.replace(/[\\/:*?"<>|]/g,'')}-${scope}.${VIDEO_EXPORT_FORMAT.toLowerCase()}`);
+      tell(`${VIDEO_EXPORT_FORMAT} 已生成并开始下载`); setExportOpen(false);
     } catch (err) { tell(controller.signal.aborted ? '已取消导出' : err instanceof Error ? err.message : '导出失败'); }
     finally { setProgress(null); abortRef.current = null; }
   }
@@ -598,7 +603,7 @@ export default function App() {
             <button className="button secondary full-width" onClick={previewVoice}><Headphones size={16}/>{appliedQueue?'试听当前队列':audioFile ? '试听导入音源' : '试听系统语音'}</button>
 
             {appliedQueue&&<p data-testid="queue-audio-status" className="inline-note" role="status">{phaseQueueName} · {queueAudio.status==='preparing'?'正在准备音源…':queueAudio.status==='empty'?'无可用片段，保持静音':queueAudio.status==='error'?queueAudio.error:'已就绪，随报站阶段与站点自动切换'}</p>}
-            <div className="preset-note sound-note"><Info size={16}/><p>首版未附上海地铁原车录音。独立系统语音仅供试听；工作台的站点替代语音会合成 WAV，与实录一样可随 MP4 导出。<br/>项目文件只保存参数，请保留音源和视频原文件。</p></div>
+            <div className="preset-note sound-note"><Info size={16}/><p>首版未附上海地铁原车录音。独立系统语音仅供试听。{IS_PAGES_BUILD ? '网页可将实录随 WebM 导出。站点替代语音合成需要本地版。' : '工作台的站点替代语音会合成 WAV，与实录一样可随 MP4 导出。'}<br/>项目文件只保存参数，请保留音源和视频原文件。</p></div>
           </>}
           <div hidden={tab!=='sound'}><AudioWorkbench line={line.id} presetId={preset.id} context={queueContext} phaseContexts={queueContexts} onApply={(file:File|null,library:AudioLibraryState)=>{setAppliedQueue({library,context:queueContext,file});setAudioFile(null);seek(0);update({sound:true});tell('两阶段队列已应用，播放和MP4随当前场景自动选择。');}} onNotice={tell}/></div>
         </div>
@@ -665,7 +670,7 @@ export default function App() {
           </div>
         </fieldset>
         <div className="export-facts">
-          <span>MP4 · H.264</span>
+          <span>{IS_PAGES_BUILD ? 'WebM · 浏览器录制' : 'MP4 · H.264'}</span>
           <span>{getScreenSize(scope,state).width} × {getScreenSize(scope,state).height}</span>
           <span>{exportSettings.durationMode === 'adaptive' ? '约 ' : ''}{Number(exportDuration.toFixed(2))} 秒 · {exportSettings.fps} FPS</span>
         </div>
@@ -677,18 +682,19 @@ export default function App() {
           <br/>实时录制期间请保持页面在前台。
         </p>
         {exportDuration > EXPORT_LIMITS.adaptiveDuration.max && <p className="error-note" role="alert">自适应时长超过 20 分钟。请提高滚动速度或选择自定义时长。</p>}
-        {!backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}
+        {IS_PAGES_BUILD ? <p className="export-note">网页直接下载 WebM。需要 MP4 时可使用本地版。</p>
+          : !backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}
         {progress !== null && <div className="export-progress"><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}
         <div className="modal-actions">
           <button className="button secondary" onClick={() => {if (progress !== null) abortRef.current?.abort(); else setExportOpen(false);}}>
             {progress === null ? '返回' : '取消导出'}
           </button>
           <button className="button primary" disabled={progress !== null || exportDuration > EXPORT_LIMITS.adaptiveDuration.max} onClick={() => void doExport()}>
-            <Download size={16}/>{progress !== null ? '正在生成…' : '生成 MP4'}
+            <Download size={16}/>{progress !== null ? '正在生成…' : `生成 ${VIDEO_EXPORT_FORMAT}`}
           </button>
         </div>
       </section>
     </div>}
-    {showSources && <div className="modal-backdrop" onClick={() => setShowSources(false)}><section className="sources-modal" role="dialog" aria-modal="true" aria-label="车型资料与使用说明" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">REFERENCE LIBRARY</span><h2>车型资料与使用说明</h2></div><button className="icon-button" aria-label="关闭资料" onClick={() => setShowSources(false)}><X size={20}/></button></div><div className="sources-body"><p>这是可以继续迭代的雏形。屏幕结构以公开资料为参考，06C02/03 的黄色细点阵、绿色向下箭头和左视频右白底站名版式，已根据你提供的两张实拍校正。本轮已将其他车型的电视同步为用户指定共享模板；车型设备差异和逐帧时序按核验记录区分，不能据共享模板声称全车队实车版式一致。</p><h3>当前车型 · {preset.id}</h3><p>{preset.description}</p><a href={preset.source} target="_blank" rel="noreferrer">打开 {line.name} 车辆资料 ↗</a><p className="source-confidence">{preset.fidelity}</p><h3>车型别称</h3><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'} · {preset.nicknameStatus==='verified'?'制造商或运营方曾采用':preset.nicknameStatus==='community'?'民间常用称呼':'待核实'}</p><p>{TRAIN_NICKNAMES[preset.id]?.note}</p>{preset.nicknameSource&&<a href={preset.nicknameSource} target="_blank" rel="noreferrer">查看本车型别称来源 ↗</a>}<h3>6 号线的四种差异</h3><ul><li>06C01：早期不设车内 LED 或闪灯线路图。</li><li>06C02：纸质线路图，贯通道细笔画黄色点阵和绿色向下箭头。</li><li>06C03：单点闪灯线路图，贯通道黄色 LED。</li><li>06C04：LCD 动态线路图，黑玻璃内红色双行LED、绿色水平箭头，另有立柱背靠背屏。</li></ul><p><a href="https://2427junction.com/chinashanghai06.html" target="_blank" rel="noreferrer">AC14 车内实拍参考 ↗</a> · <a href="https://jtw.sh.gov.cn/xydt/20211022/c097055c569547889c743e9a944f29e9.html" target="_blank" rel="noreferrer">上海交委：移动电视新增报站文字 ↗</a></p><h3>18号线最新站序</h3><p>政府2026年1月19日资料确认北端为康文路，新增通南路、长江西路、爱辉路、呼兰路、康文路五站，当前预设采用31座已运营站。江杨南路不纳入该次已开通站序。</p><p><a href="https://www.shanghai.gov.cn/nw17239/20260119/3d0f7925181544e589f8894a94b787f7.html" target="_blank" rel="noreferrer">政府线路说明 ↗</a> · <a href="https://touch.shio.gov.cn/jsp/zfxw_detail.jsp?id=20251229191716154" target="_blank" rel="noreferrer">市新闻办英文站名 ↗</a></p><h3>使用方式</h3><ol><li>选线路和车型，输入下一站；已收录站名会自动补全英语。</li><li>动画中调节速度、时长与箭头位置，点击每个屏幕右上角放大。</li><li>声音页可编排预备和到站队列，设置站点条件；实录与队列系统替代语音可进入视频，独立系统试听不录入。</li><li>导出整组或单屏 MP4。导出期间保持浏览器在前台。</li><li>屏幕宽度仅在手动保存的项目中记录，其他场景参数自动保存在此浏览器。音源与自定义视频不包含在项目文件中。</li></ol><h3>车型目录</h3><p>06C02/03采用用户实拍参考，其他车型的电视采用同一共享模板；右侧站名按当前参数完整显示，不复现拍摄刷新造成的缺字。普通单行版式按屏幕宽度分隔语言；双行中英文同速滚动、同时开始下一轮，所有车型可在动画页选择四种文字模式。箭头支持车型默认、常亮、闪烁、关闭，亮灭时长可分别设置；09A03/04按新图采用橙色双行和绿色常亮箭头。以下为首版提供按钮的车型，部分采用通用示意。逐车型核验记录见项目 docs/pis-audit-lines-1-9.md、docs/pis-audit-lines-10-18.md；不等同于全量现役清单。1—18号线已补全基础运营站表，5、10、11号线可选择支线路径；4号线单独选择内外圈和是否显示终点。历史版本英文拼写及实时运营时刻不在站表范围。</p><div className="source-preset-list">{PRESETS.map(p => <button key={p.id} className={p.id === preset.id ? 'selected' : ''} onClick={() => {changePreset(p.id); setShowSources(false);}}>{p.id}</button>)}</div></div></section></div>}
+    {showSources && <div className="modal-backdrop" onClick={() => setShowSources(false)}><section className="sources-modal" role="dialog" aria-modal="true" aria-label="车型资料与使用说明" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">REFERENCE LIBRARY</span><h2>车型资料与使用说明</h2></div><button className="icon-button" aria-label="关闭资料" onClick={() => setShowSources(false)}><X size={20}/></button></div><div className="sources-body"><p>这是可以继续迭代的雏形。屏幕结构以公开资料为参考，06C02/03 的黄色细点阵、绿色向下箭头和左视频右白底站名版式，已根据你提供的两张实拍校正。本轮已将其他车型的电视同步为用户指定共享模板；车型设备差异和逐帧时序按核验记录区分，不能据共享模板声称全车队实车版式一致。</p><h3>当前车型 · {preset.id}</h3><p>{preset.description}</p><a href={preset.source} target="_blank" rel="noreferrer">打开 {line.name} 车辆资料 ↗</a><p className="source-confidence">{preset.fidelity}</p><h3>车型别称</h3><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'} · {preset.nicknameStatus==='verified'?'制造商或运营方曾采用':preset.nicknameStatus==='community'?'民间常用称呼':'待核实'}</p><p>{TRAIN_NICKNAMES[preset.id]?.note}</p>{preset.nicknameSource&&<a href={preset.nicknameSource} target="_blank" rel="noreferrer">查看本车型别称来源 ↗</a>}<h3>6 号线的四种差异</h3><ul><li>06C01：早期不设车内 LED 或闪灯线路图。</li><li>06C02：纸质线路图，贯通道细笔画黄色点阵和绿色向下箭头。</li><li>06C03：单点闪灯线路图，贯通道黄色 LED。</li><li>06C04：LCD 动态线路图，黑玻璃内红色双行LED、绿色水平箭头，另有立柱背靠背屏。</li></ul><p><a href="https://2427junction.com/chinashanghai06.html" target="_blank" rel="noreferrer">AC14 车内实拍参考 ↗</a> · <a href="https://jtw.sh.gov.cn/xydt/20211022/c097055c569547889c743e9a944f29e9.html" target="_blank" rel="noreferrer">上海交委：移动电视新增报站文字 ↗</a></p><h3>18号线最新站序</h3><p>政府2026年1月19日资料确认北端为康文路，新增通南路、长江西路、爱辉路、呼兰路、康文路五站，当前预设采用31座已运营站。江杨南路不纳入该次已开通站序。</p><p><a href="https://www.shanghai.gov.cn/nw17239/20260119/3d0f7925181544e589f8894a94b787f7.html" target="_blank" rel="noreferrer">政府线路说明 ↗</a> · <a href="https://touch.shio.gov.cn/jsp/zfxw_detail.jsp?id=20251229191716154" target="_blank" rel="noreferrer">市新闻办英文站名 ↗</a></p><h3>使用方式</h3><ol><li>选线路和车型，输入下一站；已收录站名会自动补全英语。</li><li>动画中调节速度、时长与箭头位置，点击每个屏幕右上角放大。</li><li>声音页可编排预备和到站队列，设置站点条件；{IS_PAGES_BUILD ? '实录可进入视频。队列系统替代语音需要本地版，独立系统语音仅供试听。' : '实录与队列系统替代语音可进入视频，独立系统试听不录入。'}</li><li>导出整组或单屏 {VIDEO_EXPORT_FORMAT}。导出期间保持浏览器在前台。</li><li>屏幕宽度仅在手动保存的项目中记录，其他场景参数自动保存在此浏览器。音源与自定义视频不包含在项目文件中。</li></ol><h3>车型目录</h3><p>06C02/03采用用户实拍参考，其他车型的电视采用同一共享模板；右侧站名按当前参数完整显示，不复现拍摄刷新造成的缺字。普通单行版式按屏幕宽度分隔语言；双行中英文同速滚动、同时开始下一轮，所有车型可在动画页选择四种文字模式。箭头支持车型默认、常亮、闪烁、关闭，亮灭时长可分别设置；09A03/04按新图采用橙色双行和绿色常亮箭头。以下为首版提供按钮的车型，部分采用通用示意。逐车型核验记录见项目 docs/pis-audit-lines-1-9.md、docs/pis-audit-lines-10-18.md；不等同于全量现役清单。1—18号线已补全基础运营站表，5、10、11号线可选择支线路径；4号线单独选择内外圈和是否显示终点。历史版本英文拼写及实时运营时刻不在站表范围。</p><div className="source-preset-list">{PRESETS.map(p => <button key={p.id} className={p.id === preset.id ? 'selected' : ''} onClick={() => {changePreset(p.id); setShowSources(false);}}>{p.id}</button>)}</div></div></section></div>}
   </div>;
 }
