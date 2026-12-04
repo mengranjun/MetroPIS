@@ -9,6 +9,7 @@ export const BACK_SCREEN_STYLES = {
   dual: '样式一 · 中英上下滚动',
   single: '单屏滚动',
   monitor: '样式三 · 单屏滚动，左监控位',
+  '10A02': '样式四·10A02型',
 } as const;
 export const LEGACY_STAGE_LABELS = {
   terminal: '终点提示时长',
@@ -40,7 +41,7 @@ export type ArrowDimension = keyof typeof ARROW_DIMENSION_LIMITS;
 export interface Station { zh: string; en: string; transfers?: string[]; maglev?: boolean }
 export interface MetroBranch { id: string; name: string; stations: Station[] }
 export interface MetroLine { id: string; name: string; color: string; stations: Station[]; branches?: MetroBranch[] }
-export interface TrainPreset { id: string; line: string; name: string; alias: string; manufacturer: string; era: string; style: ScreenStyle; ledColor: string; description: string; source: string; fidelity: string; gangwayDisplay?:'none'|'led'|'unverified'; defaultArrowPosition?:'left'|'right'; mapPlacement?:string; ledProfile?:LedProfile; backToBackDisplay?:'present'|'unverified'|'none'; nicknames?:string[]; nicknameStatus?:'verified'|'community'|'unverified'; nicknameSource?:string }
+export interface TrainPreset { id: string; line: string; name: string; alias: string; manufacturer: string; era: string; style: ScreenStyle; ledColor: string; description: string; source: string; fidelity: string; gangwayDisplay?:'none'|'led'|'unverified'; defaultArrowPosition?:StudioState['arrowPosition']; mapPlacement?:string; ledProfile?:LedProfile; backToBackDisplay?:'present'|'unverified'|'none'; nicknames?:string[]; nicknameStatus?:'verified'|'community'|'unverified'; nicknameSource?:string }
 export interface StudioState {
   version: 1; presetId: string; nextStation: string; nextStationEn: string;
   displayPresetId?: string;

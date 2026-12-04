@@ -39,7 +39,7 @@ export const PIS_EVIDENCE:Record<string,Partial<TrainPreset>> = {
   '09A04':{mapPlacement:'LCD · 结构参考',gangwayDisplay:'unverified',description:'车型外观原图可追溯，但不足以核验PIS；LCD及红字端屏为可编辑结构示意。',fidelity:'车型有影像 · PIS细节待核验'},
   '09ASY':{mapPlacement:'线路图示意 · 硬件待核',gangwayDisplay:'unverified',description:'历史实验车型有记录，本轮未取得其客室PIS原图；当前LCD和LED仅作软件示意。',source:'https://2427junction.com/chinashanghai09.html',fidelity:'历史实验车 · PIS待核验'},
   '10A01':{style:'dots',mapPlacement:'门上连续闪灯图',gangwayDisplay:'none',description:'按早期原始客室配置模拟连续闪灯图；该版本无贯通道文字LED，不把车外目的地屏当车内屏。',source:'https://commons.wikimedia.org/wiki/File:201609_Interior_of_AC13.jpg',fidelity:'早期原始影像参考 · 改造版待核验'},
-  '10A02':{style:'lcd',mapPlacement:'窗上 LCD',ledColor:'#ff4e38',gangwayDisplay:'led',description:'10054原始近照确认窗上LCD；车端红字、中部背靠背设备为署名实拍报告参考，软件改版需区分。',source:'https://commons.wikimedia.org/wiki/File:LCD_screen_inside_Shanghai_Metro_10A02-10054.jpg',fidelity:'LCD有原始影像 · 端屏报告参考'},
+  '10A02':{style:'lcd',mapPlacement:'窗上 LCD',gangwayDisplay:'led',description:'10054 原始近照确认窗上 LCD；连接处屏和中部背靠背屏以用户提供的两张客室照片为外观参考。',source:'https://commons.wikimedia.org/wiki/File:LCD_screen_inside_Shanghai_Metro_10A02-10054.jpg',fidelity:'窗上 LCD 与两块 LED 有影像参考'},
   '11A01':{style:'paper',mapPlacement:'门上纸图',ledColor:'#ffb62e',description:'早期门上纸质线路图，无闪灯；端部橙黄色文字及绿色箭头按实拍资料参考。',fidelity:'原始影像参考 · 早期配置'},
   '11A02':{style:'paper',mapPlacement:'门上纸图 · 报告参考',ledColor:'#ff4e38',gangwayDisplay:'led',description:'署名实拍报告区分静态门图、端部红字及绿箭头；位置、字体和具体改造车组仍待近照核验。',source:'https://www.elione.com.cn/?p=23693',fidelity:'实拍报告参考 · 近照待核验'},
   '11A03':{style:'paper',mapPlacement:'门上纸图 · 报告参考',ledColor:'#ffb62e',gangwayDisplay:'led',description:'署名实拍报告为静态门图和多色端屏；橙黄为沿用设计近似，箭头闪烁周期未核验。',source:'https://www.elione.com.cn/?p=23693',fidelity:'实拍报告参考 · 字色及周期待核验'},

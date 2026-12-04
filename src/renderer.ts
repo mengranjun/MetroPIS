@@ -1,5 +1,5 @@
 // 使用同一套 Canvas 渲染器绘制四块 PIS 屏和整车画面，供预览与 MP4 导出调用。
-import { buildMessageParts, displayState, getDisplayPreset, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6, isTerminalArrival } from './data';
+import { buildMessageParts, displayState, getBackToBackStyle, getDisplayPreset, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6, isTerminalArrival } from './data';
 import { SERVICE_HOLD_MESSAGE } from './data';
 import { drawLcdText, lcdTextFits } from './lcd-text';
 import { DISPLAY_PROFILES } from './display-profiles';
@@ -18,6 +18,7 @@ const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", Arial, sans-
 const HEITI_FONT = 'SimHei, "黑体", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
 const SERIF_FONT = 'SimSun, "宋体", "Times New Roman", serif';
 const LED_ENGLISH_FONT = 'Consolas, "Lucida Console", monospace';
+const LED_SERIF_ENGLISH_FONT = '"Courier New", "Liberation Mono", monospace';
 const MODERN_SINGLE_LED = '#ff5145';
 const RED_DUAL_LED = '#ff4b48';
 export interface RenderMedia {
@@ -52,6 +53,17 @@ const MATRIX_09A02 = {
   active: { x: 48, y: 24, height: 168 },
   chinese: { top: 0, rows: 16 }, english: { top: 17, rows: 7 },
 };
+// Reference-photo proportions. See docs/10a02-led-measurement.md for the grid estimates.
+const MATRIX_10A02_GANGWAY = {
+  height: 216,
+  active: { left: 224 / 1440, width: .8, top: 80, height: 84 },
+  appearance: { rows: 16, columnPitch: 4.5, dotRadius: .48, glow: '#6d2019', serifEnglish: true },
+};
+const MATRIX_10A02_BACK = {
+  active: { left: 240 / 1280, width: .75, top: 112, height: 120 },
+  appearance: { rows: 16, dotRadius: .36, unlit: '#42302e', glow: '#ed361b', thinChinese: true },
+  textColor: '#ffd474',
+};
 const THIN_LED_ROW_MARGIN = 1;
 let ledMask: HTMLCanvasElement | undefined;
 
@@ -63,17 +75,18 @@ function resetLedMask(canvas: HTMLCanvasElement, width: number, height: number) 
   return mask;
 }
 
-function fitLedRowFont(ctx: Ctx, text: string, face: string, requestedSize: number, rowHeight: number): TextMetrics {
-  // Keep two unlit rows at either edge even when a restored scale requests larger ink.
-  const maxInkHeight = rowHeight - 4;
+function fitLedRowFont(
+  ctx: Ctx, text: string, face: string, requestedSize: number, rowHeight: number, weight = 400, margin = 2,
+): TextMetrics {
+  const maxInkHeight = rowHeight - margin * 2;
   let fontSize = requestedSize;
   ctx.textBaseline = 'alphabetic';
-  ctx.font = `400 ${fontSize}px ${face}`;
+  ctx.font = `${weight} ${fontSize}px ${face}`;
   let metrics = ctx.measureText(text);
   let inkHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
   while (inkHeight > maxInkHeight && fontSize > 1) {
     fontSize = Math.max(1, Math.min(fontSize - .5, fontSize * maxInkHeight / inkHeight));
-    ctx.font = `400 ${fontSize}px ${face}`;
+    ctx.font = `${weight} ${fontSize}px ${face}`;
     metrics = ctx.measureText(text);
     inkHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
   }
@@ -117,6 +130,7 @@ function nativeLedWidth(scope: keyof typeof LED_WIDTHS, value: number | undefine
 export function getScreenSize(scope: ScreenScope, state?: StudioState): { width: number; height: number } {
   if (scope === 'gangway' && state) {
     const width = nativeLedWidth(scope, state.gangwayWidth);
+    if (getDisplayPreset(state).id === '10A02') return { width, height: MATRIX_10A02_GANGWAY.height };
     const height = ledProfile(state) === 'large-dual' ? MATRIX_09A02.height : isDualRow(state) ? 240 : sizes.gangway.height;
     return { width, height };
   }
@@ -219,12 +233,22 @@ export function getLedArrowDefaults(state: StudioState) {
 
 export function getLedTextColor(state: StudioState, scope: 'gangway' | 'backToBack'): string {
   if (state.ledTextColor) return state.ledTextColor;
-  if (scope === 'backToBack') return RED_DUAL_LED;
+  if (scope === 'backToBack') return getBackToBackStyle(state) === '10A02' ? MATRIX_10A02_BACK.textColor : RED_DUAL_LED;
   const profile = ledProfile(state);
-  if (profile === 'modern-single') return MODERN_SINGLE_LED;
+  if (profile === 'modern-single') return DISPLAY_PROFILES[getDisplayPreset(state).id]?.ledColor ?? MODERN_SINGLE_LED;
   if (profile === 'large-dual') return '#ffd06a';
   if (profile === 'modern-dual' && !isAmberGlass(state)) return RED_DUAL_LED;
   return getDisplayPreset(state).ledColor;
+}
+
+interface LedAppearance {
+  rows: number;
+  columnPitch?: number;
+  dotRadius: number;
+  unlit?: string;
+  glow?: string;
+  serifEnglish?: boolean;
+  thinChinese?: boolean;
 }
 
 interface LedOptions {
@@ -233,6 +257,7 @@ interface LedOptions {
   photoSingle?: boolean;
   scope?: 'gangway' | 'backToBack';
   messages?: { chinese: string; english: string };
+  appearance?: LedAppearance;
 }
 
 /** The text and fixed arrows share one continuous lamp lattice, including while the arrow is off. */
@@ -244,8 +269,10 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const measured09 = profile === 'large-dual' && !backToBack;
   const horizontalArrow = modern || measured09;
   const dual = options.dual ?? isDualRow(state);
-  const rows = measured09 ? MATRIX_09A02.rows : dual ? 40 : modern || options.photoSingle ? 32 : 16;
-  const pitch = h / rows;
+  const appearance = options.appearance;
+  const rows = appearance?.rows ?? (measured09 ? MATRIX_09A02.rows : dual ? 40 : modern || options.photoSingle ? 32 : 16);
+  const rowPitch = h / rows;
+  const pitch = appearance?.columnPitch ?? rowPitch;
   const cols = Math.floor(w / pitch);
   const hasArrowSlot = !backToBack && state.arrowPosition !== 'none';
   const leftArrow = !state.serviceHold && hasArrowSlot && (state.arrowPosition === 'left' || state.arrowPosition === 'both');
@@ -275,8 +302,8 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const measuring = Boolean(frame?.measureMarquee);
   const mask = measuring ? ctx : resetLedMask(ledMask ??= document.createElement('canvas'), cols, rows);
   if (!mask) return;
-  // 细字仅使用在这两种连接处屏的中文段。英文字形与箭头独立绘制。
-  const thinChinese = !backToBack && state.thinChineseLed && isLegacyLine6(getDisplayPreset(state).id);
+  // 样式四的实拍汉字和 06C02／06C03 的可选细字共用点阵字模。
+  const thinChinese = appearance?.thinChinese || (!backToBack && state.thinChineseLed && isLegacyLine6(getDisplayPreset(state).id));
   const sourceMessage = state.serviceHold ? SERVICE_HOLD_MESSAGE : options.messages ?? buildMessageParts(state);
   const language = !backToBack && !state.serviceHold ? state.gangwayLanguage : 'both';
   const parts = {
@@ -288,7 +315,13 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const pause = getMarqueePause(state);
   const pauseDistance = pause.enabled ? speed * pause.seconds : 0;
   const singleRowFontSize = (rows === 16 ? 15 : Math.min(rows - 2, 30)) * state.fontScale;
-  const singleRowFont = (english?: boolean) => `400 ${singleRowFontSize}px ${english ? LED_ENGLISH_FONT : typeface}`;
+  const setSingleRowFont = (text: string, english?: boolean) => {
+    if (appearance?.serifEnglish) {
+      return fitLedRowFont(mask, text, english ? LED_SERIF_ENGLISH_FONT : typeface,
+        (english ? 19 : 16) * state.fontScale, rows, english ? 700 : 400, 1);
+    }
+    mask.font = `400 ${singleRowFontSize}px ${english ? LED_ENGLISH_FONT : typeface}`;
+  };
   const thinWidthReference = (rowHeight: number, fontSize: number) => Math.min(rowHeight - 2, Math.max(10, Math.round(fontSize * .8)));
   const makeThinText = (text: string, rowHeight: number, widthReferenceHeight: number, maxWidth?: number) =>
     thinLedText(text, rowHeight - 2 * THIN_LED_ROW_MARGIN, { widthReferenceHeight, maxWidth });
@@ -302,8 +335,7 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const singleThinWidth = thinWidthReference(rows, singleRowFontSize);
   const singleRowWidth = (text: string, english?: boolean) => {
     if (!english && thinChinese) return makeThinText(text, rows, singleThinWidth).width;
-    mask.font = singleRowFont(english);
-    return mask.measureText(text).width;
+    return setSingleRowFont(text, english)?.width ?? mask.measureText(text).width;
   };
   const drawSingleRow = (text: string, english: boolean | undefined, position: number) => {
     if (!english && thinChinese) {
@@ -312,9 +344,10 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
     }
     mask.save();
     mask.beginPath(); mask.rect(textStart, 0, textColumns, rows); mask.clip();
-    mask.font = singleRowFont(english);
     mask.textBaseline = 'middle'; mask.textAlign = 'left'; mask.fillStyle = '#fff';
-    mask.fillText(text, textStart + position / pitch, rows / 2);
+    const ink = setSingleRowFont(text, english);
+    const baseline = ink ? (rows + ink.actualBoundingBoxAscent - ink.actualBoundingBoxDescent) / 2 : rows / 2;
+    mask.fillText(text, textStart + position / pitch, baseline);
     mask.restore();
   };
   let alignedLayouts: [MarqueeLayout, MarqueeLayout] | undefined;
@@ -458,20 +491,35 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   if (measuring) return;
   const pixels = mask.getImageData(0, 0, cols, rows).data;
   ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
-  ctx.fillStyle = options.legacy ? '#151612' : modern || backToBack ? '#070809' : '#060906'; ctx.fillRect(x, y, w, h);
+  if (!appearance) {
+    ctx.fillStyle = options.legacy ? '#151612' : modern || backToBack ? '#070809' : '#060906';
+    ctx.fillRect(x, y, w, h);
+  }
+  const dotRadius = pitch * (appearance?.dotRadius ?? .34);
   const dot = (col: number, row: number) => {
-    const px = x + (col + .5) * pitch, py = y + (row + .5) * pitch;
-    ctx.moveTo(px + pitch * .34, py); ctx.arc(px, py, pitch * .34, 0, Math.PI * 2);
+    const px = x + (col + .5) * pitch, py = y + (row + .5) * rowPitch;
+    ctx.moveTo(px + dotRadius, py);
+    if (pitch === rowPitch) ctx.arc(px, py, dotRadius, 0, Math.PI * 2);
+    else ctx.ellipse(px, py, dotRadius, dotRadius * rowPitch / pitch, 0, 0, Math.PI * 2);
   };
   const textColor = getLedTextColor(state, scope);
+  const unlitColor = appearance ? appearance.unlit : options.legacy ? '#36392e' : modern || backToBack ? '#171515' : '#243023';
   for (const lit of [false, true]) {
-    ctx.fillStyle = lit ? textColor : options.legacy ? '#36392e' : modern || backToBack ? '#171515' : '#243023';
+    const color = lit ? textColor : unlitColor;
+    if (!color) continue;
+    ctx.fillStyle = color;
     ctx.beginPath();
     for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
       const cell = row * cols + col;
       if ((pixels[cell * 4 + 3] >= LED_INK_THRESHOLD) === lit) dot(col, row);
     }
-    ctx.fill();
+    if (lit && appearance?.glow) {
+      ctx.save();
+      ctx.shadowColor = state.ledTextColor ?? appearance.glow;
+      ctx.shadowBlur = pitch * .85;
+      ctx.fill();
+      ctx.restore();
+    } else ctx.fill();
   }
   // The arrow clock never changes the text clock or its reserved columns.
   if ((leftArrow || rightArrow) && arrowIsVisible(state, time)) {
@@ -773,6 +821,17 @@ function gangway(ctx: Ctx, state: StudioState, time: number, frame?: FrameOption
   const preset = getDisplayPreset(state);
   const profile = ledProfile(state), dual = isDualRow(state);
   const { width, height } = getScreenSize('gangway', state);
+  if (preset.id === '10A02') {
+    const { active, appearance } = MATRIX_10A02_GANGWAY;
+    const glass = ctx.createLinearGradient(0, 0, width * .52, height);
+    glass.addColorStop(0, '#30302b');
+    glass.addColorStop(.52, '#24241f');
+    glass.addColorStop(1, '#1a1a17');
+    panel(ctx, 3, 3, width - 6, height - 6, glass, 3);
+    drawGangwayLed(ctx, state, time, width * active.left, active.top, width * active.width, active.height,
+      { dual: false, appearance }, frame);
+    return;
+  }
   if (isLegacyLine6(preset.id) && !dual) { legacyGangway(ctx, state, time, width, frame); return; }
   const modern = profile === 'modern-single' || profile === 'modern-dual';
   if (modern) {
@@ -823,7 +882,12 @@ function backToBack(ctx: Ctx, state: StudioState, time: number, frame?: FrameOpt
   const normal = state.serviceHold ? SERVICE_HOLD_MESSAGE : buildMessageParts(state);
   const messages = state.serviceHold ? normal
     : {chinese:state.backToBackMessageZh || normal.chinese, english:state.backToBackMessageEn || normal.english};
-  if (state.backToBackStyle === 'single' || state.backToBackStyle === 'monitor') {
+  const style = getBackToBackStyle(state);
+  if (style === '10A02') {
+    photoBackToBack10A02(ctx, state, time, width, messages, frame);
+    return;
+  }
+  if (style === 'single' || style === 'monitor') {
     singleBackToBack(ctx, state, time, width, messages, frame);
     return;
   }
@@ -841,6 +905,28 @@ function backToBack(ctx: Ctx, state: StudioState, time: number, frame?: FrameOpt
   drawGangwayLed(ctx, state, time, 139, 62, width - 278, 175, {
     dual: true, scope: 'backToBack', messages,
   }, frame);
+}
+
+function photoBackToBack10A02(
+  ctx: Ctx, state: StudioState, time: number, width: number,
+  messages: NonNullable<LedOptions['messages']>, frame?: FrameOptions,
+) {
+  const metal = ctx.createLinearGradient(0, 7, 0, 353);
+  metal.addColorStop(0, '#92938d');
+  metal.addColorStop(.07, '#bdc0b8');
+  metal.addColorStop(.48, '#a9aaa3');
+  metal.addColorStop(.86, '#b7b8b0');
+  metal.addColorStop(1, '#8a8c84');
+  panel(ctx, 5, 7, width - 10, 346, metal, 17);
+  const glass = ctx.createLinearGradient(0, 77, 0, 254);
+  glass.addColorStop(0, '#262321');
+  glass.addColorStop(.44, '#151513');
+  glass.addColorStop(1, '#201b19');
+  panel(ctx, width / 32, 77, width * 15 / 16, 177, glass, 2);
+  if (state.backToBackEnabled === false) return;
+  const { active, appearance } = MATRIX_10A02_BACK;
+  drawGangwayLed(ctx, state, time, width * active.left, active.top, width * active.width, active.height,
+    { dual: false, scope: 'backToBack', messages, appearance }, frame);
 }
 
 function singleBackToBack(

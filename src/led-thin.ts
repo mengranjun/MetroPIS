@@ -3,6 +3,8 @@ import { THIN_LED_GLYPHS } from './led-thin-glyphs';
 export const LED_INK_THRESHOLD = 108;
 const NATIVE_ROWS = 12;
 const GLYPH_GAP = 2;
+const HAN_EXTRA_COLUMNS = 1;
+const IDEOGRAPH = /^\p{Ideographic}/u;
 const FALLBACK_SCALE = 4;
 const FALLBACK_FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI Emoji", sans-serif';
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined;
@@ -38,7 +40,7 @@ function readGlyph(character: string): Glyph {
   let last = sourceGlyph.rows.length - 1;
   while (last > first && !sourceGlyph.rows[last]) last--;
   // 短笔画和标点沿用原本的垂直位置，例如「一」和「。」。
-  const glyph = /^\p{Ideographic}/u.test(character) && first >= 0 && last - first >= 3
+  const glyph = IDEOGRAPH.test(character) && first >= 0 && last - first >= 3
     ? { width: sourceGlyph.width, rows: sourceGlyph.rows.slice(first, last + 1), alignEdges: true }
     : sourceGlyph;
   if (glyphCache.size >= 1024) glyphCache.clear();
@@ -135,20 +137,27 @@ export function thinLedText(message: string, height: number, {
   if (cached) return cached;
   const source = message.normalize('NFC');
   const characters = segmenter ? Array.from(segmenter.segment(source), part => part.segment) : [...source];
-  const glyphs = characters.map(readGlyph);
-  const glyphWidth = glyphs.reduce((sum, glyph) => sum + glyph.width, 0);
-  const separators = Math.max(0, glyphs.length - 1);
   const widthScale = widthReferenceHeight / NATIVE_ROWS;
+  const glyphs = characters.map(character => {
+    const glyph = readGlyph(character);
+    const ideograph = IDEOGRAPH.test(character);
+    return { glyph, ideograph, advance: glyph.width * widthScale + (ideograph ? HAN_EXTRA_COLUMNS : 0) };
+  });
+  const totalAdvance = glyphs.reduce((sum, { advance }) => sum + advance, 0);
+  const separators = Math.max(0, glyphs.length - 1);
   const requestedGap = thinLedGlyphGap(widthReferenceHeight);
-  const width = Math.min(Math.round(glyphWidth * widthScale) + separators * requestedGap, maxWidth);
+  const width = Math.min(Math.round(totalAdvance) + separators * requestedGap, maxWidth);
   const gap = separators ? Math.max(0, Math.min(requestedGap, Math.floor((width - glyphs.length) / separators))) : 0;
-  const scaleX = (width - separators * gap) / Math.max(1, glyphWidth);
+  const scaleX = (width - separators * gap) / Math.max(1, totalAdvance);
   let position = 0;
-  const positions = glyphs.map((glyph, index) => {
+  const positions = glyphs.map(({ glyph, ideograph, advance }, index) => {
     const left = Math.round(position * scaleX) + index * gap;
-    position += glyph.width;
+    position += advance;
     const right = Math.max(left + 1, Math.round(position * scaleX) + index * gap);
-    return { glyphWidth: glyph.width, rows: fitGlyphRows(glyph, height), left, columns: right - left };
+    const columns = right - left;
+    // 把新增的一列分配到字身内部，避免它落在字模边缘的空白里。
+    const snapColumn = ideograph && columns > glyph.width ? Math.round : Math.floor;
+    return { glyphWidth: glyph.width, rows: fitGlyphRows(glyph, height), left, columns, snapColumn };
   });
   const layout: ThinLedText = {
     width,
@@ -156,7 +165,7 @@ export function thinLedText(message: string, height: number, {
       // Snap once for the entire string so horizontal motion cannot change any glyph.
       const origin = Math.round(x);
       const top = Math.round(y);
-      for (const { glyphWidth, rows, left, columns } of positions) {
+      for (const { glyphWidth, rows, left, columns, snapColumn } of positions) {
         const glyphX = origin + left;
         if (glyphX >= to) break;
         if (glyphX + columns <= from) continue;
@@ -165,8 +174,8 @@ export function thinLedText(message: string, height: number, {
           if (!bits) continue;
           for (let col = 0; col < glyphWidth; col++) {
             if (!(bits & (1 << (NATIVE_ROWS - 1 - col)))) continue;
-            const start = glyphX + Math.floor(col * columns / glyphWidth);
-            const end = glyphX + Math.floor((col + 1) * columns / glyphWidth);
+            const start = glyphX + snapColumn(col * columns / glyphWidth);
+            const end = glyphX + snapColumn((col + 1) * columns / glyphWidth);
             ctx.fillRect(start, top + row, Math.max(1, end - start), 1);
           }
         }

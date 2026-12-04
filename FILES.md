@@ -69,6 +69,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [`09a02-matrix.e2e.ts`](tests/09a02-matrix.e2e.ts) | 验证 09A02 双行点阵尺寸、字形、箭头和到站滚动。 |
+| [`10a02-led.e2e.ts`](tests/10a02-led.e2e.ts) | 验证 10A02 两块实拍走字屏的版式、滚动和样式保存。 |
 | [`adaptive-export.e2e.ts`](tests/adaptive-export.e2e.ts) | 检查实际 MP4 的自适应时长、编码设置、报站音频和黑玻璃屏底边。 |
 | [`alignment-v8.e2e.ts`](tests/alignment-v8.e2e.ts) | 检查 09A02 中英起点对齐与 09A03／09A04 的英文偏移。 |
 | [`all-model-corrections.e2e.ts`](tests/all-model-corrections.e2e.ts) | 验证全车型的输入保存、箭头留位、共享电视导出及早期硬件配置。 |
@@ -132,6 +133,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [`09a02-matrix-measurement.md`](docs/09a02-matrix-measurement.md) | 根据实拍估算 09A02 的点阵尺寸、字高及测量限制。 |
+| [`10a02-led-measurement.md`](docs/10a02-led-measurement.md) | 记录 10A02 两块实拍走字屏的外框比例和点阵估算。 |
 | [`audio-workbench-v9.md`](docs/audio-workbench-v9.md) | 描述音频素材工作台及按报站阶段应用的队列。 |
 | [`nickname-verification-2026-11-14.md`](docs/nickname-verification-2026-11-14.md) | 核对各车型民间称呼及其来源。 |
 | [`pis-audit-lines-1-9.md`](docs/pis-audit-lines-1-9.md) | 记录 1—9 号线各车型的屏幕实拍与待核项目。 |

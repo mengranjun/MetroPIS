@@ -97,6 +97,8 @@ for (const item of PRESETS) {
 }
 export const getPreset = (id: string): TrainPreset => PRESETS.find(p => p.id === id) ?? PRESETS[1];
 export const getDisplayPreset = (state: StudioState): TrainPreset => getPreset(state.displayPresetId ?? state.presetId);
+export const getBackToBackStyle = (state: StudioState) =>
+  state.backToBackStyle ?? DISPLAY_PROFILES[getDisplayPreset(state).id]?.defaultBackToBackStyle ?? 'dual';
 
 // Use only the resolved display settings. Line 22 has its own route, metadata and evidence.
 const template18A02 = getPreset('18A02');
@@ -148,7 +150,7 @@ export const DEFAULT_STATE: StudioState = {
   transferMode: 'auto', transferLines: '', routeBranch: '', neighborMode: 'auto',
   previousStation: '', previousStationEn: '', followingStation: '', followingStationEn: '',
   ringDirection: 'outer', showTerminal: true, displayMode: 'normal', singleLineSequence: 'separate',
-  serviceMode16: 'local', backToBackEnabled: true, backToBackStyle: 'dual',
+  serviceMode16: 'local', backToBackEnabled: true, backToBackStyle: undefined,
   backToBackMessageZh: '', backToBackMessageEn: '',
   legacyAnnouncement: false, legacyEnglish: true, gangwayLanguage: 'both',
   legacyTerminalGap: undefined, legacyNextGap: undefined, legacyStageSeconds: undefined,
