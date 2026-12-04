@@ -1,9 +1,10 @@
-# 构建 Index 分支的静态网页并发布到 GitHub Pages。
+
+# 构建 master 分支的静态网页并发布到 GitHub Pages
 name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [Index]
+    branches: [master]
   workflow_dispatch:
 
 concurrency:
@@ -12,27 +13,33 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/Index'
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pages: read
+
     steps:
       - name: Check out source
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+
       - name: Install dependencies
         run: npm ci
+
       - name: Build static site
         run: npm run build:pages
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
         with:
@@ -44,9 +51,11 @@ jobs:
     permissions:
       pages: write
       id-token: write
+
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
       - name: Publish to GitHub Pages
         id: deployment
