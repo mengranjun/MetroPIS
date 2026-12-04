@@ -52,9 +52,12 @@ test('普通和终点文案共用编辑样式，停留可独立设置并恢复�
 test('在背靠背标题旁选择样式并保存老老八和显示语言', async ({ page }) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto('/');
+  const navigation = page.getByRole('navigation', {name:'工作台视图'});
+  const settings = navigation.getByRole('button', {name:'场景设置'});
   const style = page.locator('.back-to-back-card .card-heading').getByLabel('背靠背屏幕样式',{exact:true});
   await expect(style).toHaveValue('dual');
   await style.selectOption('monitor');
+  await settings.click();
   await page.getByRole('tab',{name:'动画',exact:true}).click();
   const legacy = page.getByRole('switch',{name:'老老八模式',exact:true});
   await legacy.click();
@@ -64,9 +67,12 @@ test('在背靠背标题旁选择样式并保存老老八和显示语言', async
   await language.selectOption('zh');
   await page.reload();
   await expect(style).toHaveValue('monitor');
+  await settings.click();
   await page.getByRole('tab',{name:'动画',exact:true}).click();
   await expect(legacy).toHaveAttribute('aria-checked','true');
   await expect(english).toHaveAttribute('aria-checked','false');
   await expect(language).toHaveValue('zh');
+  await navigation.getByRole('button', {name:'预览'}).click();
+  await expect(style).toBeVisible();
   expect(await style.evaluate(element => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
 });

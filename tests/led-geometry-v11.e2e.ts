@@ -51,7 +51,8 @@ test('the composite keeps both narrow LED cabinets above the TV', async ({ page 
     return {
       noOverlap: narrow.every((value, index) => value === baseline[index]),
       gangwayVisible: ctx.getImageData(620, 481, 1, 1).data[0] < 100,
-      backToBackVisible: ctx.getImageData(1524, 515, 1, 1).data[0] < 100,
+      // Sample the bezel above the lamp rows so the check does not depend on the active glyph.
+      backToBackVisible: ctx.getImageData(1524, 494, 1, 1).data[0] < 100,
       wallLeftOfGangway: ctx.getImageData(90, 510, 1, 1).data[0] > 200,
       wallLeftOfBackToBack: ctx.getImageData(1250, 515, 1, 1).data[0] > 200,
     };

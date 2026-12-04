@@ -7,7 +7,7 @@ import { getMarqueePause, layoutMarquee, marqueeDuration, marqueePlacements } fr
 import { alignedBackMarquees } from './back-alignment';
 import type { MarqueeLayout } from './marquee';
 import { sevenRowEnglish } from './led-font';
-import { LED_INK_THRESHOLD, thinLedInk } from './led-thin';
+import { LED_INK_THRESHOLD, thinLedSpaceWidth, thinLedText } from './led-thin';
 import { buildLegacyLedSequence, getLegacyLedPlacement, layoutLegacyLedSequence } from './led-sequence';
 import { getService16Name } from './service16';
 import { ARROW_DIMENSION_LIMITS, HOLD_TEXT_STYLE, LED_WIDTHS } from './model';
@@ -52,8 +52,8 @@ const MATRIX_09A02 = {
   active: { x: 48, y: 24, height: 168 },
   chinese: { top: 0, rows: 16 }, english: { top: 17, rows: 7 },
 };
+const THIN_LED_ROW_MARGIN = 1;
 let ledMask: HTMLCanvasElement | undefined;
-let thinLedMask: HTMLCanvasElement | undefined;
 
 function resetLedMask(canvas: HTMLCanvasElement, width: number, height: number) {
   if (canvas.width !== width) canvas.width = width;
@@ -61,6 +61,23 @@ function resetLedMask(canvas: HTMLCanvasElement, width: number, height: number) 
   const mask = canvas.getContext('2d', { willReadFrequently: true });
   mask?.clearRect(0, 0, width, height);
   return mask;
+}
+
+function fitLedRowFont(ctx: Ctx, text: string, face: string, requestedSize: number, rowHeight: number): TextMetrics {
+  // Keep two unlit rows at either edge even when a restored scale requests larger ink.
+  const maxInkHeight = rowHeight - 4;
+  let fontSize = requestedSize;
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `400 ${fontSize}px ${face}`;
+  let metrics = ctx.measureText(text);
+  let inkHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
+  while (inkHeight > maxInkHeight && fontSize > 1) {
+    fontSize = Math.max(1, Math.min(fontSize - .5, fontSize * maxInkHeight / inkHeight));
+    ctx.font = `400 ${fontSize}px ${face}`;
+    metrics = ctx.measureText(text);
+    inkHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
+  }
+  return metrics;
 }
 
 function ledProfile(state: StudioState): LedProfile {
@@ -258,10 +275,8 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const measuring = Boolean(frame?.measureMarquee);
   const mask = measuring ? ctx : resetLedMask(ledMask ??= document.createElement('canvas'), cols, rows);
   if (!mask) return;
-  // 细字是连接处屏的可选样式，中文单独栅格化可避免改动英文与箭头。
-  const thinMask = !measuring && !backToBack && state.thinChineseLed && isLegacyLine6(getDisplayPreset(state).id)
-    ? resetLedMask(thinLedMask ??= document.createElement('canvas'), cols, rows)
-    : null;
+  // 细字仅使用在这两种连接处屏的中文段。英文字形与箭头独立绘制。
+  const thinChinese = !backToBack && state.thinChineseLed && isLegacyLine6(getDisplayPreset(state).id);
   const sourceMessage = state.serviceHold ? SERVICE_HOLD_MESSAGE : options.messages ?? buildMessageParts(state);
   const language = !backToBack && !state.serviceHold ? state.gangwayLanguage : 'both';
   const parts = {
@@ -274,20 +289,52 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const pauseDistance = pause.enabled ? speed * pause.seconds : 0;
   const singleRowFontSize = (rows === 16 ? 15 : Math.min(rows - 2, 30)) * state.fontScale;
   const singleRowFont = (english?: boolean) => `400 ${singleRowFontSize}px ${english ? LED_ENGLISH_FONT : typeface}`;
+  const thinWidthReference = (rowHeight: number, fontSize: number) => Math.min(rowHeight - 2, Math.max(10, Math.round(fontSize * .8)));
+  const makeThinText = (text: string, rowHeight: number, widthReferenceHeight: number, maxWidth?: number) =>
+    thinLedText(text, rowHeight - 2 * THIN_LED_ROW_MARGIN, { widthReferenceHeight, maxWidth });
+  const drawThin = (bitmap: ReturnType<typeof thinLedText>, position: number, top: number, rowHeight: number) => {
+    mask.save();
+    mask.beginPath(); mask.rect(textStart, top, textColumns, rowHeight); mask.clip();
+    mask.fillStyle = '#fff';
+    bitmap.draw(mask, textStart + position, top + THIN_LED_ROW_MARGIN, textStart, textEnd);
+    mask.restore();
+  };
+  const singleThinWidth = thinWidthReference(rows, singleRowFontSize);
+  const singleRowWidth = (text: string, english?: boolean) => {
+    if (!english && thinChinese) return makeThinText(text, rows, singleThinWidth).width;
+    mask.font = singleRowFont(english);
+    return mask.measureText(text).width;
+  };
   const drawSingleRow = (text: string, english: boolean | undefined, position: number) => {
-    const target = english ? mask : thinMask ?? mask;
-    target.save();
-    target.beginPath(); target.rect(textStart, 0, textColumns, rows); target.clip();
-    target.font = singleRowFont(english);
-    target.textBaseline = 'middle'; target.textAlign = 'left'; target.fillStyle = '#fff';
-    target.fillText(text, textStart + position / pitch, rows / 2);
-    target.restore();
+    if (!english && thinChinese) {
+      drawThin(makeThinText(text, rows, singleThinWidth), position / pitch, 0, rows);
+      return;
+    }
+    mask.save();
+    mask.beginPath(); mask.rect(textStart, 0, textColumns, rows); mask.clip();
+    mask.font = singleRowFont(english);
+    mask.textBaseline = 'middle'; mask.textAlign = 'left'; mask.fillStyle = '#fff';
+    mask.fillText(text, textStart + position / pitch, rows / 2);
+    mask.restore();
   };
   let alignedLayouts: [MarqueeLayout, MarqueeLayout] | undefined;
   const drawTextRow = (message: string, top: number, rowHeight: number, fontSize: number, fixed: boolean, english = false) => {
     if (!message || (fixed && measuring)) return;
-    const rowMask = english ? mask : thinMask ?? mask;
-    drawRow(rowMask, message, top, rowHeight, fontSize, fixed, english);
+    if (!english && thinChinese) {
+      const widthReferenceHeight = thinWidthReference(rowHeight, fontSize * state.fontScale);
+      const bitmap = makeThinText(message, rowHeight, widthReferenceHeight, fixed ? textColumns : undefined);
+      if (fixed) {
+        drawThin(bitmap, (textColumns - bitmap.width) / 2, top, rowHeight);
+      } else {
+        const gap = state.gap * thinLedSpaceWidth(widthReferenceHeight) * pitch;
+        const layout = alignedLayouts?.[0] ?? layoutMarquee([bitmap.width * pitch], textWidth, textWidth + gap, 'screen', pauseDistance);
+        for (const segment of visibleMarqueeSegments(layout, time, speed, state.scrollStart, frame)) {
+          drawThin(bitmap, segment.x / pitch, top, rowHeight);
+        }
+      }
+      return;
+    }
+    drawRow(mask, message, top, rowHeight, fontSize, fixed, english);
   };
   const drawRow = (mask: CanvasRenderingContext2D, message: string, top: number, rowHeight: number, fontSize: number, fixed: boolean, english: boolean) => {
     mask.save();
@@ -323,13 +370,12 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       mask.font = `400 ${requested * target / inkHeight}px ${rowTypeface}`;
       const fitted = mask.measureText(message);
       baseline = top + (rowHeight - fitted.actualBoundingBoxAscent - fitted.actualBoundingBoxDescent) / 2 + fitted.actualBoundingBoxAscent;
+    } else {
+      const fitted = fitLedRowFont(mask, message, rowTypeface, requested, rowHeight);
+      baseline = top + (rowHeight + fitted.actualBoundingBoxAscent - fitted.actualBoundingBoxDescent) / 2;
     }
     if (fixed) {
       // Preserve the lamp height when a complete sentence needs horizontal compression.
-      if (!measured09) {
-        const fit = Math.min(1, (rowHeight - 1) / requested);
-        mask.font = `400 ${requested * fit}px ${rowTypeface}`;
-      }
       const fittedWidth = Math.min(textColumns, mask.measureText(message).width);
       mask.fillText(message, textStart + (textColumns - fittedWidth) / 2, baseline, textColumns);
     } else {
@@ -341,10 +387,8 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   };
   if (state.legacyAnnouncement && !state.serviceHold) {
     const stages = buildLegacyLedSequence(state, parts, scope);
-    const layout = layoutLegacyLedSequence(stages, stage => {
-      mask.font = singleRowFont(stage.kind === 'english');
-      return mask.measureText(stage.text).width * pitch;
-    }, textWidth, speed, state.scrollStart === 'blank' ? 1 : 0, pause.enabled ? pause.seconds : 0, state.legacyStageSeconds);
+    const layout = layoutLegacyLedSequence(stages, stage => singleRowWidth(stage.text, stage.kind === 'english') * pitch,
+      textWidth, speed, state.scrollStart === 'blank' ? 1 : 0, pause.enabled ? pause.seconds : 0, state.legacyStageSeconds);
     if (frame?.measureMarquee) frame.measureMarquee(layout.duration);
     else {
       const placement = getLegacyLedPlacement(layout, time, textWidth, frame?.singlePass);
@@ -362,12 +406,20 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       const setFont = (message:string, english:boolean) => {
         const size=(measured09 ? english ? 7 : 16 : english ? 15 : 21)*state.fontScale;
         const face=english ? LED_ENGLISH_FONT : typeface;
-        mask.font=`400 ${size}px ${face}`;
-        if(measured09){const metric=mask.measureText(message),ink=metric.actualBoundingBoxAscent+metric.actualBoundingBoxDescent || size;mask.font=`400 ${size*size/ink}px ${face}`;}
+        if (measured09) {
+          mask.font = `400 ${size}px ${face}`;
+          const metrics = mask.measureText(message);
+          const inkHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent || size;
+          mask.font = `400 ${size * size / inkHeight}px ${face}`;
+        } else {
+          fitLedRowFont(mask, message, face, size, english ? 17 : 23);
+        }
       };
-      setFont(parts.chinese,false);
-      const zhWidth = mask.measureText(parts.chinese).width * pitch;
-      const zhGap = textWidth + state.gap * mask.measureText(' ').width * pitch;
+      const chineseWidthReference = thinWidthReference(23, 21 * state.fontScale);
+      const thin = thinChinese ? makeThinText(parts.chinese, 23, chineseWidthReference) : undefined;
+      if (!thin) setFont(parts.chinese, false);
+      const zhWidth = (thin?.width ?? mask.measureText(parts.chinese).width) * pitch;
+      const zhGap = textWidth + state.gap * (thin ? thinLedSpaceWidth(chineseWidthReference) : mask.measureText(' ').width) * pitch;
       let offset=0;
       if(!backToBack && !state.serviceHold && isAmberGlass(state)){
         const terminal=state.terminal||state.direction, labelIndex=parts.chinese.indexOf('终点站');
@@ -394,8 +446,9 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       {text:parts.english, english:true},
     ].filter(message=>message.text);
     const follow=state.singleLineSequence==='follow';
-    const widths=messages.map(message=>{mask.font=singleRowFont(message.english);return mask.measureText(message.text).width*pitch;});
-    const layout = layoutMarquee(widths, textWidth, (follow?0:textWidth) + state.gap * mask.measureText(' ').width * pitch,
+    const widths = messages.map(message => singleRowWidth(message.text, message.english) * pitch);
+    const space = thinChinese && parts.chinese && !parts.english ? thinLedSpaceWidth(singleThinWidth) : mask.measureText(' ').width;
+    const layout = layoutMarquee(widths, textWidth, (follow?0:textWidth) + state.gap * space * pitch,
       follow?'inline':'screen', pauseDistance);
     for (const segment of visibleMarqueeSegments(layout, time, speed, state.scrollStart, frame)) {
       const message = messages[segment.index];
@@ -404,7 +457,6 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   }
   if (measuring) return;
   const pixels = mask.getImageData(0, 0, cols, rows).data;
-  const thinInk = thinMask ? thinLedInk(thinMask.getImageData(0, 0, cols, rows).data, cols, rows) : undefined;
   ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
   ctx.fillStyle = options.legacy ? '#151612' : modern || backToBack ? '#070809' : '#060906'; ctx.fillRect(x, y, w, h);
   const dot = (col: number, row: number) => {
@@ -417,7 +469,7 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
     ctx.beginPath();
     for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
       const cell = row * cols + col;
-      if ((pixels[cell * 4 + 3] >= LED_INK_THRESHOLD || thinInk?.[cell] === 1) === lit) dot(col, row);
+      if ((pixels[cell * 4 + 3] >= LED_INK_THRESHOLD) === lit) dot(col, row);
     }
     ctx.fill();
   }

@@ -39,7 +39,8 @@
 | [`led-font.ts`](src/led-font.ts) | 提供 09A02 使用的七行英文字模及点阵绘制方法。 |
 | [`lcd-text.ts`](src/lcd-text.ts) | 测量并换行 LCD 长站名及双语停留提示。 |
 | [`led-sequence.ts`](src/led-sequence.ts) | 生成老老八模式的停留与分段滚动时序。 |
-| [`led-thin.ts`](src/led-thin.ts) | 将试用细字的中文栅格细化为以单点宽为主的 LED 笔画。 |
+| [`led-thin.ts`](src/led-thin.ts) | 拟合、测量及绘制 06C02／06C03 的中文细字点阵。 |
+| [`led-thin-glyphs.ts`](src/led-thin-glyphs.ts) | 供中文细字模式使用的报站和站名点阵字模。 |
 | [`main.tsx`](src/main.tsx) | 导入全局样式并将 React 应用挂载到网页。 |
 | [`marquee.ts`](src/marquee.ts) | 根据文字宽度、速度和时间计算各滚动段的位置与周期。 |
 | [`model.ts`](src/model.ts) | 定义线路、车型、屏幕和项目状态共享的类型及参数范围。 |
@@ -102,10 +103,14 @@
 | [`led-modes.e2e.ts`](tests/led-modes.e2e.ts) | 验证新背靠背样式、分段播报和滚动停留提示。 |
 | [`led-sequence.test.ts`](tests/led-sequence.test.ts) | 验证分段播报文案、语言筛选和滚动时序。 |
 | [`led-text-color.e2e.ts`](tests/led-text-color.e2e.ts) | 验证两块 LED 的字色设置、复原、保存与真实视频导出。 |
+| [`led-thin.e2e.ts`](tests/led-thin.e2e.ts) | 验证 06C02／06C03 细字的笔画尺寸及滚动稳定性。 |
 | [`legacy-controls.e2e.ts`](tests/legacy-controls.e2e.ts) | 验证老老八的独立间距、分段时长、项目存档和自适应导出。 |
 | [`line22.test.ts`](tests/line22.test.ts) | 检查 22 号线站序、临时车型及音频素材命名元数据。 |
 | [`marquee-v11.e2e.ts`](tests/marquee-v11.e2e.ts) | 测试各屏滚动速度、空白起点、双行对齐及段间停顿。 |
 | [`marquee.test.ts`](tests/marquee.test.ts) | 校验滚动布局的测宽、防重叠、清屏、重复周期及暂停。 |
+| [`mobile-led-gesture.e2e.ts`](tests/mobile-led-gesture.e2e.ts) | 验证触屏调节字号、滑动防误触及存储失败的恢复行为。 |
+| [`mobile-led-sizing.e2e.ts`](tests/mobile-led-sizing.e2e.ts) | 验证手机恢复大字号的场景时，双行点阵留出上下间距。 |
+| [`mobile-workbench.e2e.ts`](tests/mobile-workbench.e2e.ts) | 验证手机预览与设置切换、播放控制、横屏和弹层交互。 |
 | [`ordinary-announcements.test.ts`](tests/ordinary-announcements.test.ts) | 验证普通报站模板按运营车型保存、占位符展开、终点站优先级和旧档兼容。 |
 | [`pages-static.e2e.ts`](tests/pages-static.e2e.ts) | 在纯静态子路径验证网页预览、项目设置保存和实际 WebM 下载。 |
 | [`phase-playback-v10.e2e.ts`](tests/phase-playback-v10.e2e.ts) | 切换实际报站队列，验证站名替代语音和 MP4 音轨。 |
@@ -161,6 +166,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
+| [`licenses/ark-pixel-ofl.txt`](public/licenses/ark-pixel-ofl.txt) | 随构建分发的细字点阵字模授权全文。 |
 | [`media/README.md`](public/media/README.md) | 说明电视默认视频的内容和来源。 |
 | [`media/pis-placeholder.mp4`](public/media/pis-placeholder.mp4) | 车门旁电视未导入素材时的内置循环视频。 |
 
