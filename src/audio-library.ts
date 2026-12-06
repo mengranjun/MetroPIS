@@ -84,7 +84,7 @@ function openLibrary(): Promise<IDBDatabase> {
   });
 }
 
-function validateLibrary(state: AudioLibraryState): void {
+export function validateAudioLibrary(state: AudioLibraryState): void {
   if (!state || !Array.isArray(state.assets) || !Array.isArray(state.queue)) throw new Error('本地音频库格式无效。');
   const ids = new Set<string>();
   for (const asset of state.assets) {
@@ -112,7 +112,7 @@ function validateLibrary(state: AudioLibraryState): void {
 
 /** Blobs, editable metadata and queue order are committed in one IndexedDB transaction. */
 export async function saveAudioLibrary(state: AudioLibraryState): Promise<void> {
-  validateLibrary(state);
+  validateAudioLibrary(state);
   const database = await openLibrary();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -139,16 +139,29 @@ export async function loadAudioLibrary(): Promise<AudioLibraryState> {
       transaction.onerror = () => reject(storageError(transaction.error));
     });
     if (!state) return { assets: [], queue: [] };
-    validateLibrary(state);
+    validateAudioLibrary(state);
     return state;
   } finally { database.close(); }
 }
 
-const chineseNumbers: Record<string, string> = {
-  一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9', 十: '10',
-  十一: '11', 十二: '12', 十三: '13', 十四: '14', 十五: '15', 十六: '16', 十七: '17', 十八: '18',
-  二十二: '22',
+const chineseDigits: Record<string, number> = {
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
 };
+
+/** 解析「十一」「二十」「二十二」等中文数字；失败返回 NaN。 */
+function parseChineseNumber(value: string): number {
+  if (/^\d+$/.test(value)) return Number(value);
+  if (!value) return NaN;
+  const tenIndex = value.indexOf('十');
+  if (tenIndex < 0) {
+    const digit = chineseDigits[value];
+    return digit === undefined ? NaN : digit;
+  }
+  const tens = tenIndex === 0 ? 1 : chineseDigits[value.slice(0, tenIndex)];
+  const ones = tenIndex === value.length - 1 ? 0 : chineseDigits[value.slice(tenIndex + 1)];
+  if (tens === undefined || ones === undefined) return NaN;
+  return tens * 10 + ones;
+}
 
 /** Filename guesses remain editable; model IDs and known nicknames resolve to the same canonical preset. */
 export function inferAudioMetadata(filename: string): AudioMetadata {
@@ -157,8 +170,9 @@ export function inferAudioMetadata(filename: string): AudioMetadata {
   const line = rest.match(/(?:第\s*)?(\d{1,2}|[一二三四五六七八九十]{1,3})\s*号?线/i) ??
     rest.match(/(?:^|[\s_\-])(?:line\s*|L)(\d{1,2})(?=$|[\s_\-])/i);
   if (line) {
-    const number = chineseNumbers[line[1]] ?? String(Number(line[1]));
-    if (LINES.some(candidate => candidate.id === number)) {
+    const parsed = parseChineseNumber(line[1]);
+    const number = String(parsed);
+    if (Number.isInteger(parsed) && LINES.some(candidate => candidate.id === number)) {
       metadata.line = number;
       rest = rest.replace(line[0], ' ');
     }

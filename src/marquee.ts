@@ -3,7 +3,9 @@ import type { ScrollStart, StudioState } from './model';
 
 export function getMarqueePause(state: Pick<StudioState, 'marqueePauseEnabled' | 'marqueePauseSeconds'>) {
   const enabled = state.marqueePauseEnabled ?? Boolean(state.marqueePauseSeconds);
-  return { enabled, seconds: state.marqueePauseSeconds || 1 };
+  const seconds = state.marqueePauseSeconds;
+  // 0 秒是合法的“无停顿”，不能用 || 1 覆盖；仅缺失/非法值回退到 1 秒。
+  return { enabled, seconds: Number.isFinite(seconds) ? Math.max(0, seconds!) : 1 };
 }
 
 export interface MarqueeLayout {

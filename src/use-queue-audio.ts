@@ -4,7 +4,7 @@ import {renderAudioQueue,resolveAudioQueue,type AudioLibraryState,type AudioQueu
 
 export interface AppliedQueueAudio {
   library:AudioLibraryState;
-  context:AudioQueueContext;
+  context?:AudioQueueContext;
   file:File|null;
 }
 type Status='idle'|'preparing'|'ready'|'empty'|'error';
@@ -17,6 +17,8 @@ export function useQueueAudio(applied:AppliedQueueAudio|null,context:AudioQueueC
   const seed=applied&&JSON.stringify(applied.context)===key;
   const empty=applied&&!resolveAudioQueue(applied.library.queue,context).length;
   useEffect(()=>{
+    // 场景或队列变化时丢弃旧快照，避免其中的音频 Blob 长期滞留内存。
+    setResult(null);
     if(!applied||seed||empty)return;
     const controller=new AbortController();
     renderAudioQueue(applied.library.assets,applied.library.queue,controller.signal,undefined,context).then(file=>{

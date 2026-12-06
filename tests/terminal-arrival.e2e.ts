@@ -1,6 +1,6 @@
 /** 验证终点站双语模板编辑、09A02 预览和真实 MP4。 */
 import {test,expect} from '@playwright/test';
-import {mkdir,readFile} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
 
 test('terminal arrival controls update both languages, preserve templates, and save project settings',async({page})=>{
   await page.goto('/');
@@ -28,7 +28,7 @@ test('terminal arrival controls update both languages, preserve templates, and s
   await expect(page.locator('.message-preview')).toContainText('请全体乘客下车。');
 });
 
-test('09A02 terminal arrival renders the measured screen and exports a real MP4',async({page})=>{
+test('09A02 terminal arrival renders the measured screen and exports a real MP4',async({page}, testInfo)=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('9');await page.getByRole('button',{name:'09A02',exact:false}).click();
   await page.getByLabel('车站名称',{exact:true}).fill('曹路');await page.getByRole('button',{name:'到站',exact:true}).click();
   await expect(page.locator('.message-preview')).toContainText('终点站曹路到了。');
@@ -37,9 +37,9 @@ test('09A02 terminal arrival renders the measured screen and exports a real MP4'
   await page.getByLabel('滚动速度',{exact:true}).fill('100');
   await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();
   const canvas=page.locator('.focus-modal canvas');await expect(canvas).toHaveAttribute('height','216');
-  await mkdir('output',{recursive:true});await canvas.screenshot({path:'output/09a02-terminal-arrival.png'});
+  await canvas.screenshot({path:testInfo.outputPath('09a02-terminal-arrival.png')});
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
   await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
-  await(await download).saveAs('output/09a02-terminal-arrival.mp4');
+  await(await download).saveAs(testInfo.outputPath('09a02-terminal-arrival.mp4'));
 });

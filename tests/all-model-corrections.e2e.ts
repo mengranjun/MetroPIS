@@ -1,6 +1,6 @@
 /** 验证全车型的输入保存、箭头留位、共享电视导出及早期硬件配置。 */
 import {test,expect} from '@playwright/test';
-import {readFile,mkdir} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
 
 test('speed number input accepts 1–800 and preserves a committed value',async({page})=>{
   await page.goto('/');await page.getByRole('tab',{name:'动画',exact:true}).click();
@@ -59,16 +59,16 @@ test('all LED arrow configurations have a uniform lattice with no vertical seam'
   expect(failures).toEqual([]);
 });
 
-test('other-line TV exports the corrected shared layout to MP4',async({page})=>{
+test('other-line TV exports the corrected shared layout to MP4',async({page}, testInfo)=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('3');
   await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('动画时长',{exact:true}).fill('3');
   await page.getByRole('button',{name:'放大电视屏幕'}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
   await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
-  await mkdir('output',{recursive:true});await(await download).saveAs('output/line3-shared-tv.mp4');
+  await(await download).saveAs(testInfo.outputPath('line3-shared-tv.mp4'));
   await page.getByRole('tab',{name:'线路车型',exact:true}).click();await page.evaluate(()=>window.scrollTo(0,0));
   if(await page.getByRole('button',{name:'关闭提示',exact:true}).isVisible())await page.getByRole('button',{name:'关闭提示',exact:true}).click();
-  await page.screenshot({path:'output/studio-all-model-corrected.png',fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('studio-all-model-corrected.png'),fullPage:true});
 });
 
 test('LED indicators fit both edges and font scaling changes the rendered letters',async({page})=>{

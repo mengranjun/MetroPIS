@@ -80,6 +80,9 @@ test('queue reordering, clearing and removing an asset keep unrelated recordings
   await dialog.getByRole('button', { name: '清空队列', exact: true }).click();
   await expect(dialog.getByTestId('audio-queue-row')).toHaveCount(0);
   await expect(dialog.getByTestId('audio-asset-row')).toHaveCount(2);
+  await dialog.getByRole('button', { name: '加入队列 one.wav', exact: true }).click();
+  await dialog.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(dialog.getByTestId('audio-queue-row')).toHaveText([/two\.wav/, /one\.wav/, /one\.wav/]);
   await dialog.getByRole('button', { name: '编辑素材 one.wav', exact: true }).click();
   await dialog.getByLabel('素材备注', { exact: true }).fill('切换页面也应保存');
   await page.keyboard.press('Escape');
@@ -90,6 +93,12 @@ test('queue reordering, clearing and removing an asset keep unrelated recordings
   await dialog.getByRole('button', { name: '删除所选素材', exact: true }).click();
   await expect(dialog.getByTestId('audio-asset-row')).toHaveCount(1);
   await expect(dialog.getByTestId('audio-asset-row')).toContainText('two.wav');
+  await dialog.getByLabel('素材备注', { exact: true }).fill('保留后续编辑');
+  await dialog.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(dialog.getByLabel('素材备注', { exact: true })).toHaveValue('保留后续编辑');
+  await expect(dialog.getByTestId('audio-queue-row')).toHaveText([/two\.wav/, /one\.wav/, /one\.wav/]);
+  await dialog.getByRole('button', { name: '编辑素材 one.wav', exact: true }).click();
+  await expect(dialog.getByLabel('素材备注', { exact: true })).toHaveValue('切换页面也应保存');
 });
 
 test('an import still decoding survives closing the workbench and switching tabs', async ({ page }) => {
@@ -128,4 +137,86 @@ test('an import still decoding survives closing the workbench and switching tabs
   await page.getByRole('tab', { name: '声音', exact: true }).click();
   await page.getByRole('button', { name: '打开音频工作台', exact: true }).click();
   await expect(dialog.getByTestId('audio-asset-row')).toContainText('pending-06C02.wav');
+});
+
+test('a second drop waits for the active decode and imports afterward', async ({ page }) => {
+  await page.addInitScript(() => {
+    const decode = AudioContext.prototype.decodeAudioData;
+    let held = false;
+    AudioContext.prototype.decodeAudioData = function (buffer: ArrayBuffer) {
+      if (held) return decode.call(this, buffer);
+      held = true;
+      return new Promise<AudioBuffer>((resolve, reject) => {
+        Object.assign(window, { finishFirstAudioDecode: () => decode.call(this, buffer).then(resolve, reject) });
+      });
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await page.getByRole('button', { name: '打开音频工作台', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '音频素材与播报队列' });
+  await dialog.getByLabel('批量备注', { exact: true }).fill('站台采集');
+  await dialog.getByLabel('批量导入音频文件').setInputFiles({ name: 'first.wav', mimeType: 'audio/wav', buffer: wav() });
+  await page.waitForFunction(() => 'finishFirstAudioDecode' in window);
+  const transfer = await page.evaluateHandle(bytes => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(bytes)], 'second.wav', { type: 'audio/wav' }));
+    return data;
+  }, [...wav(660)]);
+  await dialog.getByTestId('audio-import-dropzone').dispatchEvent('drop', { dataTransfer: transfer });
+  await page.evaluate(() => (window as unknown as { finishFirstAudioDecode: () => Promise<void> }).finishFirstAudioDecode());
+  const assets = dialog.getByTestId('audio-asset-row');
+  await expect(assets).toHaveText([/first\.wav/, /second\.wav/]);
+  await dialog.getByRole('button', { name: '编辑素材 second.wav', exact: true }).click();
+  await expect(dialog.getByLabel('素材备注', { exact: true })).toHaveValue('站台采集');
+});
+
+test('narrow workbench leads from asset import to an editable station queue', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const settings = page.getByRole('navigation', { name: '工作台视图' }).getByRole('button', { name: '场景设置' });
+  await settings.click();
+  const stations = await page.getByLabel('车站名称', { exact: true }).evaluate((input: HTMLInputElement) => [...input.list!.options].map(option => option.value));
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await page.getByRole('button', { name: '打开音频工作台', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '音频素材与播报队列' });
+  const queueView = dialog.getByRole('button', { name: '播报队列', exact: true });
+  await expect(dialog.getByLabel('批量备注', { exact: true })).toBeHidden();
+  await expect(dialog.getByRole('tablist', { name: '播报阶段队列' })).toBeHidden();
+  await dialog.getByLabel('批量导入音频文件').setInputFiles({ name: 'station.wav', mimeType: 'audio/wav', buffer: wav() });
+  const add = dialog.getByRole('button', { name: '加入队列 station.wav', exact: true });
+  await expect(add).toContainText('加入队列');
+  await add.click();
+  await expect(queueView).toContainText('1');
+  await queueView.click();
+  await expect(dialog.getByRole('button', { name: '选择文件' })).toBeHidden();
+  const next = dialog.getByRole('tab', { name: '预备播报队列' });
+  const arriving = dialog.getByRole('tab', { name: '到站播报队列' });
+  await next.press('ArrowRight');
+  await expect(arriving).toBeFocused();
+  await expect(arriving).toHaveAttribute('aria-selected', 'true');
+  await arriving.press('Home');
+  await expect(next).toBeFocused();
+  await expect(arriving).toHaveAttribute('tabindex', '-1');
+  const station = dialog.getByLabel('第 1 项站点', { exact: true });
+  expect(await station.evaluate((input: HTMLInputElement) => [...input.list!.options].map(option => option.value))).toEqual(stations);
+  const remove = dialog.getByRole('button', { name: '移除第 1 项' });
+  expect((await remove.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  expect((await dialog.getByRole('button', { name: '清空队列' }).boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await remove.click();
+  await expect(dialog.getByTestId('audio-queue-row')).toHaveCount(0);
+  await dialog.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(dialog.getByTestId('audio-queue-row')).toContainText('station.wav');
+
+  // Keep the speech request pending so the temporary cancel button can be checked.
+  await page.route('**/api/speech', () => {});
+  await station.fill('另一站');
+  await dialog.getByLabel('第 1 项站点不匹配时', { exact: true }).selectOption('speak');
+  await dialog.getByRole('button', { name: '合成并应用到动画' }).press('Enter');
+  const cancel = dialog.getByRole('button', { name: '取消合成' });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: '关闭音频工作台' })).toBeFocused();
+  await cancel.click();
+  await expect(cancel).toBeHidden();
 });

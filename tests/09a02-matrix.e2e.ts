@@ -1,6 +1,6 @@
 /** 验证 09A02 双行点阵尺寸、字形、箭头和到站滚动。 */
 import { test, expect } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 
 test('09A02 draws the measured 24-row lamp lattice inside a shallower gangway frame', async ({ page }) => {
   await page.goto('/');
@@ -22,7 +22,7 @@ test('09A02 draws the measured 24-row lamp lattice inside a shallower gangway fr
   expect(result).toEqual({ width: 1440, height: 216, columns: 192, rows: 24, xPitch: 7, yPitch: 7, first: [51.5, 27.5], last: [1388.5, 188.5] });
 });
 
-test('09A02 renders larger Chinese ink, a blank separating row, and seven-row English ink', async ({ page }) => {
+test('09A02 renders larger Chinese ink, a blank separating row, and seven-row English ink', async ({ page }, testInfo) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -46,8 +46,7 @@ test('09A02 renders larger Chinese ink, a blank separating row, and seven-row En
   expect(chinese.at(-1)! - chinese[0] + 1).toBe(16);
   expect(result.occupied).not.toContain(16);
   expect(english).toEqual([17, 18, 19, 20, 21, 22, 23]);
-  await mkdir('output', { recursive: true });
-  await writeFile('output/09a02-measured-matrix.png', Buffer.from(result.image.split(',')[1], 'base64'));
+  await writeFile(testInfo.outputPath('09a02-measured-matrix.png'), Buffer.from(result.image.split(',')[1], 'base64'));
 });
 
 test('09A02 uses its own horizontal arrow while blink and placement preserve both text margins', async ({ page }) => {

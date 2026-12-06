@@ -1,6 +1,6 @@
 /** 覆盖文字滚动模式、各类屏幕的柜体布局、背靠背屏和线路图。 */
 import { test, expect } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 
 test('LED sizes follow their photographed row count and display overrides', async ({ page }) => {
   await page.goto('/');
@@ -91,7 +91,7 @@ test('terminal hiding removes the terminal caption and value from every screen p
   expect(failures).toEqual([]);
 });
 
-test('back-to-back screen has separate bilingual content and can be disabled', async ({ page }) => {
+test('back-to-back screen has separate bilingual content and can be disabled', async ({ page }, testInfo) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -110,11 +110,10 @@ test('back-to-back screen has separate bilingual content and can be disabled', a
   expect(result.zh).toBe(true); expect(result.en).toBe(true);
   expect(result.width).toBe(1280); expect(result.height).toBe(360);
   expect(result.disabledLeaksContent).toBe(false);
-  await mkdir('output', { recursive: true });
-  await writeFile('output/profile-back-to-back.png', Buffer.from(result.image.split(',')[1], 'base64'));
+  await writeFile(testInfo.outputPath('profile-back-to-back.png'), Buffer.from(result.image.split(',')[1], 'base64'));
 });
 
-test('all presets render all five scopes and four clearly labelled screens in the composite', async ({ page }) => {
+test('all presets render all five scopes and four clearly labelled screens in the composite', async ({ page }, testInfo) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE, PRESETS } = await import('/src/data.ts');
@@ -131,11 +130,10 @@ test('all presets render all five scopes and four clearly labelled screens in th
     return { errors, four: ['门上线路图', '贯通道信息屏', '背靠背信息屏', '门旁电视'].every(name => texts.some(t => t.includes(name))), image: canvas.toDataURL() };
   });
   expect(result.errors).toEqual([]); expect(result.four).toBe(true);
-  await mkdir('output', { recursive: true });
-  await writeFile('output/profile-four-screen-composite.png', Buffer.from(result.image.split(',')[1], 'base64'));
+  await writeFile(testInfo.outputPath('profile-four-screen-composite.png'), Buffer.from(result.image.split(',')[1], 'base64'));
 });
 
-test('the photographed LED families retain their own glass, colors and row layout', async ({ page }) => {
+test('the photographed LED families retain their own glass, colors and row layout', async ({ page }, testInfo) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -164,8 +162,7 @@ test('the photographed LED families retain their own glass, colors and row layou
   expect(large.amber).toBeGreaterThan(500);
   expect(modern.red).toBeGreaterThan(500); expect(modern.green).toBe(0);
   expect(dual.red).toBeGreaterThan(500); expect(dual.green).toBeGreaterThan(100);
-  await mkdir('output', { recursive: true });
-  for (const capture of result.captures) await writeFile(`output/profile-led-${capture.presetId}.png`, Buffer.from(capture.image.split(',')[1], 'base64'));
+  for (const capture of result.captures) await writeFile(testInfo.outputPath(`profile-led-${capture.presetId}.png`), Buffer.from(capture.image.split(',')[1], 'base64'));
 });
 
 test('manual adjacent stations appear in each LCD route profile and ring direction is independent of terminal', async ({ page }) => {

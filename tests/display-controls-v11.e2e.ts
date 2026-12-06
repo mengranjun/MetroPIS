@@ -45,6 +45,7 @@ test('display settings survive a project round trip, with session-only LED width
   expect(stored).not.toHaveProperty('gangwayWidth');
   expect(stored).not.toHaveProperty('backToBackWidth');
   expect(stored).toMatchObject({tvSpeed:84,backToBackSpeed:182,arrowShaftLength:6,scrollStart:'blank'});
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('input[accept*="application/json"]').setInputFiles({name:'scene.json',mimeType:'application/json',buffer});
   await expect(gangway).toHaveAttribute('width','1000');
   await expect(back).toHaveAttribute('width','820');

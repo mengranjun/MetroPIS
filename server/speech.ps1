@@ -2,32 +2,41 @@
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-$engine = $null
-$memory = $null
+Add-Type -AssemblyName System.Speech
+$inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$language = [string]$inputData.language
+$primaryLanguage = ($language -split '-')[0]
+$engine = New-Object System.Speech.Synthesis.SpeechSynthesizer
 try {
-    Add-Type -AssemblyName System.Speech
-    $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
-    $engine = New-Object System.Speech.Synthesis.SpeechSynthesizer
-    $language = [string]$inputData.language
     $voices = @($engine.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo })
-    $voice = $voices | Where-Object { $_.Culture.Name -eq $language } | Select-Object -First 1
-    if (-not $voice) {
-        $parent = ($language -split '-')[0]
-        $voice = $voices | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq $parent } | Select-Object -First 1
-    }
-    if (-not $voice) { throw 'PIS_NO_VOICE' }
-    $engine.SelectVoice($voice.Name)
-    $engine.Rate = -1
-    $memory = New-Object System.IO.MemoryStream
-    $engine.SetOutputToWaveStream($memory)
-    # Plain text, never SSML or executable PowerShell. Output is never sent to speakers.
-    $engine.Speak([string]$inputData.text)
-    $engine.SetOutputToNull()
-    [Console]::Out.Write([Convert]::ToBase64String($memory.ToArray()))
-} catch {
-    [Console]::Error.Write($_.Exception.Message)
-    exit 1
 } finally {
-    if ($engine) { $engine.Dispose() }
-    if ($memory) { $memory.Dispose() }
+    $engine.Dispose()
 }
+$candidates = @($voices | Where-Object { $_.Culture.Name -eq $language })
+$candidates += @($voices | Where-Object {
+    $_.Culture.Name -ne $language -and $_.Culture.TwoLetterISOLanguageName -eq $primaryLanguage
+})
+foreach ($voice in $candidates) {
+    $engine = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    $memory = $null
+    try {
+        $engine.SelectVoice($voice.Name)
+        $engine.Rate = -1
+        $memory = New-Object System.IO.MemoryStream
+        $engine.SetOutputToWaveStream($memory)
+        # Speak plain text directly to the WAV stream.
+        $engine.Speak([string]$inputData.text)
+        $engine.SetOutputToNull()
+        $wave = $memory.ToArray()
+    } catch {
+        # Windows can list an enabled voice that fails during selection or synthesis.
+        continue
+    } finally {
+        $engine.Dispose()
+        if ($memory) { $memory.Dispose() }
+    }
+    [Console]::Out.Write([Convert]::ToBase64String($wave))
+    exit 0
+}
+# All candidates were unavailable for the requested language.
+exit 2

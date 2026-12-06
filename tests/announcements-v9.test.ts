@@ -1,6 +1,6 @@
  /** 校验到站文案、龙阳路磁浮提示和 16 号线运行模式。 */
 import {describe, expect, test} from 'vitest';
-import {DEFAULT_STATE, PRESETS, buildMessageParts, getAdjacentStations, getLine, getRouteStations, getTransferLines, getVisibleStations, parseProject, selectPreset} from '../src/data';
+import {DEFAULT_STATE, PRESETS, buildMessageParts, getAdjacentStations, getLine, getRouteStations, getTransferLines, getVisibleStations, isTerminalAnnouncement, parseProject, selectPreset} from '../src/data';
 import type {StudioState} from '../src/model';
 
 const line16 = (patch: Partial<StudioState> & {serviceMode16?: 'local'|'express'|'direct'} = {}) => ({...DEFAULT_STATE, presetId:'16A01', nextStation:'新场', nextStationEn:'Xinchang', terminal:'滴水湖', direction:'滴水湖', ...patch});
@@ -63,6 +63,24 @@ describe('line 16 service patterns', () => {
     expect(getVisibleStations({...state, direction:'龙阳路'}).map(station => station.zh)).toEqual(['滴水湖','临港大道','惠南','新场','罗山路','龙阳路']);
     expect(buildMessageParts(state).chinese).toBe('本次列车是大站车。终点站滴水湖。中途停靠罗山路、新场、惠南、临港大道。到其他车站的乘客，请在罗山路、新场、惠南换乘。下一站：新场，开右边门。');
     expect(buildMessageParts({...state, direction:'龙阳路', terminal:'龙阳路', doorSide:'left'}).chinese).toBe('本次列车是大站车。终点站龙阳路。中途停靠临港大道、惠南、新场、罗山路。到其他车站的乘客，请在惠南、新场、罗山路换乘。下一站：新场，开左边门。');
+  });
+
+  test('reverse short express keeps the Dishui Lake side of Huinan on displays and in announcements', () => {
+    const state = line16({serviceMode16:'express', direction:'龙阳路', terminal:'惠南', nextStation:'临港大道', nextStationEn:'Lingang Avenue'});
+    expect(getRouteStations(state).map(station => station.zh)).toEqual(['惠南','临港大道','滴水湖']);
+    expect(getVisibleStations(state).map(station => station.zh)).toEqual(['滴水湖','临港大道','惠南']);
+    expect(getAdjacentStations(state)).toMatchObject({previous:{zh:'滴水湖'}, following:{zh:'惠南'}});
+    expect(buildMessageParts(state).chinese).toBe('本次列车是大站车。终点站惠南。中途停靠临港大道。下一站：临港大道，开右边门。');
+    expect(isTerminalAnnouncement({...state, nextStation:'滴水湖'})).toBe(false);
+    expect(isTerminalAnnouncement({...state, nextStation:'龙阳路'})).toBe(false);
+    expect(isTerminalAnnouncement({...state, nextStation:'惠南'})).toBe(true);
+  });
+
+  test('forward short express keeps the Longyang Road side of Huinan', () => {
+    const state = line16({serviceMode16:'express', terminal:'惠南'});
+    expect(getVisibleStations(state).map(station => station.zh)).toEqual(['龙阳路','罗山路','新场','惠南']);
+    expect(getAdjacentStations(state)).toMatchObject({previous:{zh:'罗山路'}, following:{zh:'惠南'}});
+    expect(buildMessageParts(state).chinese).toBe('本次列车是大站车。终点站惠南。中途停靠罗山路、新场。到其他车站的乘客，请在罗山路、新场换乘。下一站：新场，开右边门。');
   });
 
   test('direct connects only the two terminals with the requested next-terminal wording', () => {

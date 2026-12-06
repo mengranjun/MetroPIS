@@ -39,16 +39,16 @@ test('lowercase l has a right-facing foot distinct from I and 1',async({page})=>
  });expect(result[0]).toBe('00111');expect(result[0]).not.toBe(result[1]);expect(result[0]).not.toBe(result[2]);
 });
 
-test('a composed announcement queue exports into the MP4 audio track',async({page})=>{
+test('a composed announcement queue exports into the MP4 audio track',async({page}, testInfo)=>{
  await page.goto('/');await page.getByRole('tab',{name:'声音',exact:true}).click();await page.getByRole('button',{name:'打开音频工作台',exact:true}).click();
  const samples=4800,wav=Buffer.alloc(44+samples*2);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(24000,24);wav.writeUInt32LE(48000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(samples*2,40);for(let i=0;i<samples;i++)wav.writeInt16LE(Math.round(Math.sin(i*Math.PI*2*440/24000)*6000),44+i*2);
  const dialog=page.getByRole('dialog',{name:'音频素材与播报队列'});
  await dialog.getByLabel('批量导入音频文件').setInputFiles({name:'6号线-06C02-中文-下一站.wav',mimeType:'audio/wav',buffer:wav});
  await dialog.getByRole('button',{name:'加入队列 6号线-06C02-中文-下一站.wav',exact:true}).click();await dialog.getByLabel('第 1 项等待秒数').fill('0.2');
- const {mkdir}=await import('node:fs/promises');await mkdir('output',{recursive:true});await dialog.screenshot({path:'output/audio-workbench-v9.png'});
+ await dialog.screenshot({path:testInfo.outputPath('audio-workbench-v9.png')});
  await dialog.getByRole('button',{name:'合成并应用到动画',exact:true}).click();await expect(dialog.getByText('队列已应用到动画',{exact:true})).toBeVisible();await page.keyboard.press('Escape');
  await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('动画时长',{exact:true}).fill('3');
  await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
  await page.getByLabel('导出时长模式').selectOption('custom');
- const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await download).saveAs('output/audio-queue-v9.mp4');
+ const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await download).saveAs(testInfo.outputPath('audio-queue-v9.mp4'));
 });

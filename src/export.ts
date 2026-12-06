@@ -3,9 +3,11 @@ import type { ScreenScope, StudioState } from './model';
 import { getAdaptiveVisualDuration, getScreenSize, renderScreen, type RenderMedia } from './renderer';
 import { createVideoSource } from './video';
 import { IS_PAGES_BUILD } from './deployment';
+import { getTimelineDuration, getTimelinePosition, getTimelineScene, type TimelineSegment } from './timeline';
 
 export interface ExportOptions {
   state: StudioState;
+  timeline?: readonly TimelineSegment[];
   scope: ScreenScope;
   audioFile?: File | null;
   videoFile?: File | null;
@@ -67,7 +69,7 @@ async function responseError(response: Response): Promise<Error> {
 }
 
 /** 录制 Canvas 与混入的音频。本地版再用 FFmpeg 转码。 */
-export async function exportVideo({ state, scope, audioFile, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
+export async function exportVideo({ state, timeline, scope, audioFile, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
   checkCancelled(signal);
   const snapshot = { ...state };
   const fps = settings?.fps ?? 30;
@@ -75,7 +77,12 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
   if (!Number.isInteger(fps) || fps < EXPORT_LIMITS.fps.min || fps > EXPORT_LIMITS.fps.max ||
       (bitrate !== undefined && (!Number.isFinite(bitrate) || bitrate < 500_000 || bitrate > 80_000_000)))
     throw new Error('视频帧率或码率超出可用范围。');
-  const adaptive = settings?.durationMode === 'adaptive';
+  const adaptive = !timeline && settings?.durationMode === 'adaptive';
+  const timelineDuration = timeline ? getTimelineDuration(timeline) : undefined;
+  if (timelineDuration !== undefined && (!Number.isFinite(timelineDuration) || timelineDuration <= 0 || timelineDuration > EXPORT_LIMITS.adaptiveDuration.max)) {
+    throw new Error('分镜总时长须大于 0 秒且不超过 20 分钟。');
+  }
+  const includeAudio = Boolean(audioFile && (timeline || snapshot.sound));
   let audioSeconds = 0;
   let canvas: HTMLCanvasElement | undefined;
   let stream: MediaStream | undefined;
@@ -86,6 +93,10 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
   let gain: GainNode | undefined;
   let videoSource: Awaited<ReturnType<typeof createVideoSource>> | undefined;
   const media: RenderMedia & { video?: HTMLVideoElement } = { singlePass: adaptive };
+  function drawScreen(target: HTMLCanvasElement, elapsed: number) {
+    const frame = timeline && getTimelinePosition(timeline, elapsed);
+    renderScreen(target, frame ? getTimelineScene(snapshot, frame.segment) : snapshot, frame ? frame.time : elapsed, scope, media);
+  }
   let mediaDisposed = false;
 
   const disposeMedia = async () => {
@@ -136,12 +147,12 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
     Object.assign(canvas.style, { position: 'fixed', left: '-100000px', top: '0', pointerEvents: 'none' });
     document.body.appendChild(canvas);
     if (typeof canvas.captureStream !== 'function') throw new Error('此浏览器不支持 Canvas 录制，请使用新版 Chrome 或 Edge。');
-    renderScreen(canvas, snapshot, 0, scope, media);
+    drawScreen(canvas, 0);
     stream = canvas.captureStream(fps);
 
-    if (snapshot.sound && audioFile) {
+    if (includeAudio && audioFile) {
       onProgress(0.03, '正在读取导入音频…');
-      if (audioFile.size > 100 * 1024 * 1024) throw new Error('音频文件超过 100 MB，请先裁剪后再导入。');
+      if (audioFile.size > (timeline ? 120 : 100) * 1024 * 1024) throw new Error('音轨文件过大，请缩短导出时长后再试。');
       if (typeof AudioContext === 'undefined') throw new Error('此浏览器不支持音频混入，请使用新版 Chrome 或 Edge。');
       audioContext = new AudioContext();
       let decoded: AudioBuffer;
@@ -153,11 +164,11 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
       checkCancelled(signal);
       audioDestination = audioContext.createMediaStreamDestination();
       gain = audioContext.createGain();
-      gain.gain.value = Math.max(0, Math.min(1, Number.isFinite(snapshot.volume) ? snapshot.volume : 1));
+      gain.gain.value = timeline ? 1 : Math.max(0, Math.min(1, Number.isFinite(snapshot.volume) ? snapshot.volume : 1));
       audioSource = audioContext.createBufferSource();
       audioSource.buffer = decoded;
       audioSeconds = decoded.duration;
-      audioSource.loop = !adaptive && snapshot.loop;
+      audioSource.loop = !timeline && !adaptive && snapshot.loop;
       audioSource.connect(gain);
       gain.connect(audioDestination);
       for (const track of audioDestination.stream.getAudioTracks()) stream.addTrack(track);
@@ -165,11 +176,11 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
       checkCancelled(signal);
     }
 
-    const duration = estimateExportDuration(snapshot, scope, settings, audioSeconds);
+    const duration = timelineDuration ?? estimateExportDuration(snapshot, scope, settings, audioSeconds);
     if (duration > EXPORT_LIMITS.adaptiveDuration.max)
       throw new Error('自适应时长超过 20 分钟，请提高滚动速度或选择自定义时长。');
     const durationLabel = Number(duration.toFixed(2));
-    const candidates = snapshot.sound && audioFile
+    const candidates = includeAudio
       ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
       : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
     const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type));
@@ -191,7 +202,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
         throw new Error('无法播放电视视频，请尝试其他视频文件。', { cause: error });
       }
       checkCancelled(signal);
-      renderScreen(activeCanvas, snapshot, 0, scope, media);
+      drawScreen(activeCanvas, 0);
     }
     onProgress(0.05, `正在录制 0.0 / ${durationLabel} 秒，请保持页面在前台`);
 
@@ -200,6 +211,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
       let bytes = 0;
       let frame: ReturnType<typeof setTimeout> | undefined;
       let deadline: ReturnType<typeof setTimeout> | undefined;
+      let stopWatchdog: ReturnType<typeof setTimeout> | undefined;
       let lastProgress = 0;
       let settled = false;
       let stopping = false;
@@ -209,6 +221,7 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
       const cleanup = () => {
         cancelFrame();
         if (deadline) clearTimeout(deadline);
+        if (stopWatchdog) clearTimeout(stopWatchdog);
         signal?.removeEventListener('abort', onAbort);
         document.removeEventListener('visibilitychange', onVisibility);
         activeRecorder.removeEventListener('dataavailable', onData);
@@ -247,14 +260,17 @@ export async function exportVideo({ state, scope, audioFile, videoFile, settings
         stopping = true;
         cancelFrame();
         try {
-          renderScreen(activeCanvas, snapshot, duration, scope, media);
+          drawScreen(activeCanvas, duration);
           activeRecorder.stop();
+          // 极端情况下 MediaRecorder 可能不派发 stop 事件，用看门狗避免 Promise 永久挂起。
+          if (stopWatchdog) clearTimeout(stopWatchdog);
+          stopWatchdog = setTimeout(() => fail(new Error('录制结束超时，请重新导出。')), 5000);
         } catch { fail(new Error('视频录制结束失败，请重新导出。')); }
       };
       const draw = () => {
         if (settled || stopping) return;
         const elapsed = Math.min(duration, (performance.now() - start) / 1000);
-        try { renderScreen(activeCanvas, snapshot, elapsed, scope, media); }
+        try { drawScreen(activeCanvas, elapsed); }
         catch { fail(new Error('屏幕绘制失败，请检查当前项目设置。')); return; }
         if (elapsed - lastProgress >= 0.2) {
           lastProgress = elapsed;

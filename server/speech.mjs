@@ -6,6 +6,7 @@ import {join} from 'node:path';
 
 const errorWithStatus=(status,message)=>Object.assign(new Error(message),{status});
 const aborted=()=>errorWithStatus(499,'系统语音合成已取消。');
+const noUsableVoiceExitCode=2;
 
 /** Installed Windows voices, plain Unicode via stdin, WAV returned without playing. */
 export function synthesizeSpeech(input, signal) {
@@ -13,20 +14,20 @@ export function synthesizeSpeech(input, signal) {
   if(process.platform!=='win32')return Promise.reject(errorWithStatus(503,'本机系统语音合成目前需要 Windows，请导入实录或将不匹配项设为跳过。'));
   return new Promise((resolve,reject)=>{
     const binary=join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-    const child=spawn(binary,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./speech.ps1',import.meta.url))],{windowsHide:true,shell:false,stdio:['pipe','pipe','pipe']});
-    const chunks=[];let size=0,diagnostic='',overflow=false;
+    const child=spawn(binary,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',fileURLToPath(new URL('./speech.ps1',import.meta.url))],{windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
+    const chunks=[];let size=0,overflow=false;
     const cancel=()=>child.kill('SIGKILL');
     signal?.addEventListener('abort',cancel,{once:true});
     const cleanup=()=>signal?.removeEventListener('abort',cancel);
     child.stdout.on('data',chunk=>{size+=chunk.length;if(size>32*1024*1024){overflow=true;child.kill('SIGKILL');}else chunks.push(chunk);});
-    child.stderr.on('data',chunk=>{diagnostic=(diagnostic+chunk.toString()).slice(-4000);});
     child.stdin.on('error',()=>{});
     child.once('error',()=>{cleanup();reject(errorWithStatus(503,'无法启动本机系统语音，请确认 Windows PowerShell 可用。'));});
     child.once('close',code=>{
       cleanup();
       if(signal?.aborted){reject(signal.reason||aborted());return;}
       if(overflow){reject(errorWithStatus(413,'生成的系统语音过长，请缩短替代文字。'));return;}
-      if(code!==0){reject(errorWithStatus(503,diagnostic.includes('PIS_NO_VOICE')?'此语言没有可用的系统语音，请安装对应语音、改为跳过或导入录音。':'本机系统语音生成失败，请改为跳过或导入录音。'));return;}
+      if(code===noUsableVoiceExitCode){reject(errorWithStatus(503,`本机没有可用于 ${input.language} 的系统语音，请安装对应语言的 Windows 语音包、将该项设为跳过或导入录音。`));return;}
+      if(code!==0){reject(errorWithStatus(503,'本机系统语音生成失败，请改为跳过或导入录音。'));return;}
       const wave=Buffer.from(Buffer.concat(chunks).toString('ascii').trim(),'base64');
       if(wave.length<44||wave.toString('ascii',0,4)!=='RIFF'||wave.toString('ascii',8,12)!=='WAVE'){reject(errorWithStatus(503,'系统语音没有生成有效 WAV，请重试。'));return;}
       resolve(wave);

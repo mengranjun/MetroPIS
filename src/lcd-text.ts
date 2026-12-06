@@ -16,6 +16,15 @@ interface LcdTextBox {
 type Measure = (text: string) => number;
 type TextRun = { before: string; text: string };
 
+const graphemeSegmenter = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined;
+function graphemes(value: string): string[] {
+  return graphemeSegmenter
+    ? Array.from(graphemeSegmenter.segment(value), part => part.segment)
+    : [...value];
+}
+
 function breakableRuns(value: string, width: number, measure: Measure): TextRun[] {
   const runs: TextRun[] = [];
   let before = '';
@@ -33,7 +42,7 @@ function breakableRuns(value: string, width: number, measure: Measure): TextRun[
   return runs.flatMap(run => {
     // 人工输入的超宽单词也需要有断行机会。
     if (measure(run.text) <= width) return [run];
-    return [...run.text].map((text, index) => ({ before: index === 0 ? run.before : '', text }));
+    return graphemes(run.text).map((text, index) => ({ before: index === 0 ? run.before : '', text }));
   });
 }
 

@@ -16,12 +16,13 @@ export function getService16Stations(physicalStations: Station[], mode: ServiceM
   return stops ? physicalStations.filter(station => stops.has(station.zh)) : [...physicalStations];
 }
 
-export function getService16AnnouncementPrefix(state: StudioState): string {
+export function getService16AnnouncementPrefix(state: StudioState, orderedStops: readonly Station[]): string {
   const terminal = state.terminal || state.direction;
   if (state.serviceMode16 === 'direct') return `本次列车是直达车。终点站${terminal}。`;
   if (state.serviceMode16 !== 'express') return '';
-  const reverse = state.direction.trim() === '龙阳路';
-  const intermediate = reverse ? ['临港大道','惠南','新场','罗山路'] : ['罗山路','新场','惠南','临港大道'];
-  const connections = reverse ? ['惠南','新场','罗山路'] : ['罗山路','新场','惠南'];
-  return `本次列车是大站车。终点站${terminal}。中途停靠${intermediate.join('、')}。到其他车站的乘客，请在${connections.join('、')}换乘。`;
+  const intermediate = orderedStops.slice(1, -1).map(station => station.zh);
+  if (!intermediate.length) return `本次列车是大站车。终点站${terminal}。`;
+  const connections = intermediate.filter(name => name !== '临港大道');
+  const transfer = connections.length ? `到其他车站的乘客，请在${connections.join('、')}换乘。` : '';
+  return `本次列车是大站车。终点站${terminal}。中途停靠${intermediate.join('、')}。${transfer}`;
 }

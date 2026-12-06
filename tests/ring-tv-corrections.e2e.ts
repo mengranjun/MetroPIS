@@ -1,6 +1,6 @@
 /** 验证各车型的下一站标题和 4 号线电视双卡片。 */
 import {test,expect} from '@playwright/test';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {writeFile} from 'node:fs/promises';
 
 test('generated station markers use 下一站 in every screen profile',async({page})=>{
   await page.goto('/');
@@ -17,7 +17,7 @@ test('generated station markers use 下一站 in every screen profile',async({pa
   });expect(errors).toEqual([]);
 });
 
-test('line 4 TV keeps two cards and the shared fonts for terminal and circle service',async({page})=>{
+test('line 4 TV keeps two cards and the shared fonts for terminal and circle service',async({page}, testInfo)=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')!;
@@ -41,5 +41,5 @@ test('line 4 TV keeps two cards and the shared fonts for terminal and circle ser
     const {createVideoSource}=await import('/src/video.ts');const source=await createVideoSource();
     try{renderScreen(canvas,{...DEFAULT_STATE,presetId:'04A02',phase:'arriving',ringDirection:'inner',showTerminal:false,nextStation:'杨树浦路',nextStationEn:'Yangshupu Road'},0,'tv',{video:source.element});image=canvas.toDataURL();}finally{source.dispose();}
     return{failures,image};
-  });expect(result.failures).toEqual([]);await mkdir('output',{recursive:true});await writeFile('output/line4-tv-corrected.png',Buffer.from(result.image.split(',')[1],'base64'));
+  });expect(result.failures).toEqual([]);await writeFile(testInfo.outputPath('line4-tv-corrected.png'),Buffer.from(result.image.split(',')[1],'base64'));
 });

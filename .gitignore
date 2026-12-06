@@ -5,3 +5,11 @@ dist/
 test-results/
 playwright-report/
 *.tsbuildinfo
+
+# 排除本地环境变量和 WorkBuddy 工作数据。
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.workbuddy/

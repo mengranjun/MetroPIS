@@ -1,6 +1,6 @@
 /** 覆盖显示控制及换乘设置保存、终点站模板和 09A03 导出。 */
 import {test,expect} from '@playwright/test';
-import {mkdir,readFile} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
 
 test('new display, arrow and transfer settings survive saving and reloading',async({page})=>{
   await page.goto('/');await page.getByRole('tab',{name:'动画',exact:true}).click();
@@ -38,16 +38,16 @@ test('forced terminal announcements remain phase-correct and editable',async({pa
   await expect(page.locator('.message-preview')).toContainText('请全体乘客下车');
 });
 
-test('09A03 photo layout exports as a real dual-row video',async({page})=>{
+test('09A03 photo layout exports as a real dual-row video',async({page}, testInfo)=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('9');await page.getByRole('button',{name:'09A03',exact:false}).click();
   await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('动画时长',{exact:true}).fill('3');
   await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();
   const canvas=page.locator('.focus-modal canvas');await expect(canvas).toHaveAttribute('height','240');
-  await mkdir('output',{recursive:true});await canvas.screenshot({path:'output/09a03-v6-preview.png'});
+  await canvas.screenshot({path:testInfo.outputPath('09a03-v6-preview.png')});
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
   await page.getByLabel('导出时长模式').selectOption('custom');
   const event=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
-  await(await event).saveAs('output/09a03-v6.mp4');
+  await(await event).saveAs(testInfo.outputPath('09a03-v6.mp4'));
 });
 
 test('fractional gap input cannot save a project that fails its own reload validation',async({page})=>{

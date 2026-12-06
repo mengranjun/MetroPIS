@@ -1,8 +1,8 @@
 /** 验证环线、折叠线路图、邻站卡和连续灯带等车型版式。 */
 import {test,expect} from '@playwright/test';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {writeFile} from 'node:fs/promises';
 
-test('04A02 shows a closed two-row ring and follows the selected circulation',async({page})=>{
+test('04A02 shows a closed two-row ring and follows the selected circulation',async({page}, testInfo)=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');
@@ -20,10 +20,10 @@ test('04A02 shows a closed two-row ring and follows the selected circulation',as
     return {ringRows:rowSpans.length>1&&Math.max(...rowSpans)-Math.min(...rowSpans)>50,closed:closure>50,inner,outer:text.includes('外圈'),image};
   });
   expect(result.ringRows).toBe(true);expect(result.closed).toBe(true);expect(result.inner).toBe(true);expect(result.outer).toBe(true);
-  await mkdir('output',{recursive:true});await writeFile('output/profile-04A02-ring.png',Buffer.from(result.image.split(',')[1],'base64'));
+  await writeFile(testInfo.outputPath('profile-04A02-ring.png'),Buffer.from(result.image.split(',')[1],'base64'));
 });
 
-test('08C04 draws both halves of its folded full route',async({page})=>{
+test('08C04 draws both halves of its folded full route',async({page}, testInfo)=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');
@@ -35,10 +35,10 @@ test('08C04 draws both halves of its folded full route',async({page})=>{
     return {twoRows:spans.length>1&&Math.max(...spans)-Math.min(...spans)>50,first:text.includes('市光路'),last:text.includes('沈杜公路'),image:canvas.toDataURL()};
   });
   expect(result.twoRows).toBe(true);expect(result.first).toBe(true);expect(result.last).toBe(true);
-  await mkdir('output',{recursive:true});await writeFile('output/profile-08C04-folded.png',Buffer.from(result.image.split(',')[1],'base64'));
+  await writeFile(testInfo.outputPath('profile-08C04-folded.png'),Buffer.from(result.image.split(',')[1],'base64'));
 });
 
-test('16A01 keeps a three-station view with door and service information',async({page})=>{
+test('16A01 keeps a three-station view with door and service information',async({page}, testInfo)=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');
@@ -50,7 +50,7 @@ test('16A01 keeps a three-station view with door and service information',async(
     return {lamps:lamps.length,stations:['罗山路','周浦东','鹤沙航城'].every(s=>text.includes(s)),service:text.some(t=>t.includes('普通车')),doors:text.some(t=>/开[左右]边门/.test(t)),terminal:text.some(t=>t.includes('滴水湖')),image:canvas.toDataURL()};
   });
   expect(result.lamps).toBe(3);expect(result.stations).toBe(true);expect(result.service).toBe(true);expect(result.doors).toBe(true);expect(result.terminal).toBe(true);
-  await mkdir('output',{recursive:true});await writeFile('output/profile-16A01-local.png',Buffer.from(result.image.split(',')[1],'base64'));
+  await writeFile(testInfo.outputPath('profile-16A01-local.png'),Buffer.from(result.image.split(',')[1],'base64'));
 });
 
 test('continuous indicator maps light the track between stations while 06C03 uses single lamps',async({page})=>{
@@ -66,7 +66,7 @@ test('continuous indicator maps light the track between stations while 06C03 use
   expect(result['02A03']).toBeGreaterThan(50);expect(result['02A04']).toBeGreaterThan(50);expect(result['04A01']).toBeGreaterThan(50);expect(result['10A01']).toBeGreaterThan(50);expect(result['13A01']).toBeGreaterThan(50);expect(result['06C03']).toBe(0);
 });
 
-test('01A06 uses five local stops, a door graphic and separate transfer/arrival cards',async({page})=>{
+test('01A06 uses five local stops, a door graphic and separate transfer/arrival cards',async({page}, testInfo)=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');
@@ -81,7 +81,7 @@ test('01A06 uses five local stops, a door graphic and separate transfer/arrival 
     return {...first,endLamps:lamps,endIncluded:text.includes('富锦路')};
   });
   expect(result.lamps).toBe(5);expect(result.arrival).toBe(true);expect(result.transfer).toBe(true);expect(result.paddedName).toBe(true);expect(result.door).toBe(true);expect(result.endLamps).toBe(5);expect(result.endIncluded).toBe(true);
-  await mkdir('output',{recursive:true});await writeFile('output/profile-01A06-local.png',Buffer.from(result.image.split(',')[1],'base64'));
+  await writeFile(testInfo.outputPath('profile-01A06-local.png'),Buffer.from(result.image.split(',')[1],'base64'));
 });
 
 test('16A01 uses 到站 for its station heading in the arrival playback phase',async({page})=>{

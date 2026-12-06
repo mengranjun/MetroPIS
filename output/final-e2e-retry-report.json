@@ -1,16 +1,16 @@
 {
   "config": {
     "argv": [
-      "C:\\Program Files\\nodejs\\node.exe",
-      "E:\\MurojProgram\\BcVjXM\\node_modules\\@playwright\\test\\cli.js",
+      "node",
+      "./node_modules/@playwright/test/cli.js",
       "test",
       "tests/ring-tv-corrections.e2e.ts",
       "--grep",
       "line 4 TV keeps two cards",
       "--reporter=list,json"
     ],
-    "configFile": "E:\\MurojProgram\\BcVjXM\\playwright.config.ts",
-    "rootDir": "E:/MurojProgram/BcVjXM/tests",
+    "configFile": "./playwright.config.ts",
+    "rootDir": "./tests",
     "failOnFlakyTests": false,
     "forbidOnly": false,
     "fullyParallel": false,
@@ -26,7 +26,7 @@
     "preserveOutput": "always",
     "projects": [
       {
-        "outputDir": "E:/MurojProgram/BcVjXM/test-results",
+        "outputDir": "./test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
@@ -34,7 +34,7 @@
         },
         "id": "",
         "name": "",
-        "testDir": "E:/MurojProgram/BcVjXM/tests",
+        "testDir": "./tests",
         "testIgnore": [],
         "testMatch": [
           "**/*.e2e.ts"
@@ -46,15 +46,15 @@
       {
         "grep": {},
         "grepInvert": null,
-        "outputDir": "E:\\MurojProgram\\BcVjXM\\test-results",
+        "outputDir": "./test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
           "actualWorkers": 1
         },
         "name": "",
-        "testDir": "E:\\MurojProgram\\BcVjXM\\tests",
-        "snapshotDir": "E:\\MurojProgram\\BcVjXM\\tests",
+        "testDir": "./tests",
+        "snapshotDir": "./tests",
         "testIgnore": [],
         "testMatch": "**/*.e2e.ts",
         "timeout": 90000,

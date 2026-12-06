@@ -1,8 +1,8 @@
 /** 检查箭头方向、留位、灯阵连续性及 MP4 中的显示。 */
 import {test,expect} from '@playwright/test';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {writeFile} from 'node:fs/promises';
 
-test('09A02 uses the green horizontal arrow from the reference',async({page})=>{
+test('09A02 uses the green horizontal arrow from the reference',async({page}, testInfo)=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const canvas=document.createElement('canvas');
@@ -15,7 +15,7 @@ test('09A02 uses the green horizontal arrow from the reference',async({page})=>{
   });
   expect(result.width).toBeGreaterThan(85);expect(result.width).toBeLessThan(95);expect(result.height).toBeGreaterThan(90);
   expect(result.leftHeight).toBeLessThan(result.rightHeight);
-  await mkdir('output',{recursive:true});await writeFile('output/09a02-arrow-corrected.png',Buffer.from(result.image.split(',')[1],'base64'));
+  await writeFile(testInfo.outputPath('09a02-arrow-corrected.png'),Buffer.from(result.image.split(',')[1],'base64'));
 });
 
 test('horizontal arrow families point outwards from each reserved slot independently of the door side',async({page})=>{
@@ -93,7 +93,7 @@ test('large and modern arrow margins retain a continuous lamp lattice',async({pa
   });expect(failures).toEqual([]);
 });
 
-test('09A02 horizontal arrow stays fixed with door changes and its MP4 keeps the reserved region',async({page})=>{
+test('09A02 horizontal arrow stays fixed with door changes and its MP4 keeps the reserved region',async({page}, testInfo)=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('9');await page.getByRole('button',{name:'09A02',exact:false}).click();
   await page.getByRole('button',{name:'到站',exact:true}).click();await page.getByLabel('车站名称',{exact:true}).fill('宜山路');
   await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('开门箭头位置',{exact:true}).selectOption('left');await page.getByLabel('动画时长',{exact:true}).fill('3');
@@ -102,5 +102,5 @@ test('09A02 horizontal arrow stays fixed with door changes and its MP4 keeps the
   expect(images[0]).toBe(images[1]);await page.getByText('左侧开门',{exact:true}).click();
   await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
   await page.getByLabel('导出时长模式').selectOption('custom');
-  const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await mkdir('output',{recursive:true});await(await download).saveAs('output/pis-09a02-arrow.mp4');
+  const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await download).saveAs(testInfo.outputPath('pis-09a02-arrow.mp4'));
 });

@@ -6,5 +6,6 @@ export function advancePlayback(elapsed: number, delta: number, duration: number
 }
 
 export function playbackPosition(elapsed: number, duration: number, loop: boolean): number {
+  if (loop && !(duration > 0)) return 0;
   return loop ? ((elapsed % duration) + duration) % duration : Math.min(duration,Math.max(0,elapsed));
 }

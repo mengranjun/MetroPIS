@@ -1,5 +1,5 @@
 // 使用同一套 Canvas 渲染器绘制四块 PIS 屏和整车画面，供预览与 MP4 导出调用。
-import { buildMessageParts, displayState, getBackToBackStyle, getDisplayPreset, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6, isTerminalArrival } from './data';
+import { buildMessageParts, displayState, getBackToBackStyle, getDisplayPreset, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getPhysicalRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6, isTerminalArrival } from './data';
 import { SERVICE_HOLD_MESSAGE } from './data';
 import { drawLcdText, lcdTextFits } from './lcd-text';
 import { DISPLAY_PROFILES } from './display-profiles';
@@ -691,7 +691,7 @@ function foldedRouteMap(ctx: Ctx, state: StudioState, continuous = false, time =
     for(let x=left;x<=right;x+=4)for(const y of [top,bottom])circle(ctx,x,y,1.6,'#bfc966');
     for(let y=top;y<=bottom;y+=4)for(const x of closed?[left,right]:[right])circle(ctx,x,y,1.6,'#bfc966');
   }
-  const forward = closed?circulation==='外圈':state.direction.trim()===getRouteStations(state)[0].zh;
+  const forward = closed?circulation==='外圈':state.direction.trim()===getPhysicalRouteStations(state)[0]?.zh;
   if(!continuous)for(let x=left+40;x<right-20;x+=76){
     arrow(ctx,x,top,8,forward?'right':'left','#fff');
     arrow(ctx,x,bottom,8,forward?'left':'right','#fff');

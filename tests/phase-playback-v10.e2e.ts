@@ -14,13 +14,13 @@ async function seed(page:Page,stationOnly=false,speak=false){
 async function apply(page:Page){await page.getByRole('tab',{name:'声音',exact:true}).click();await page.getByRole('button',{name:'打开音频工作台',exact:true}).click();const dialog=page.getByRole('dialog',{name:'音频素材与播报队列'});await dialog.getByRole('button',{name:'合成并应用到动画',exact:true}).click();await expect(dialog.getByText('队列已应用到动画',{exact:true})).toBeVisible();await page.keyboard.press('Escape');}
 async function frequency(page:Page){return page.evaluate(async()=>{try{const audio=(window as any).queueAudios.at(-1);if(!audio?.src)return 0;const buffer=await(await fetch(audio.src)).arrayBuffer(),v=new DataView(buffer);let crossings=0;for(let i=1;i<2400;i++)if(v.getInt16(44+(i-1)*2,true)<=0&&v.getInt16(44+i*2,true)>0)crossings++;return crossings*10;}catch{return 0;}});}
 
-test('applied phase queues switch actual source and MP4 follows the arrival track',async({page})=>{
+test('applied phase queues switch actual source and MP4 follows the arrival track',async({page}, testInfo)=>{
  await seed(page);await apply(page);await expect.poll(()=>frequency(page)).toBe(440);
  await page.getByRole('button',{name:'播放',exact:true}).click();await page.getByRole('tab',{name:'线路车型',exact:true}).click();await page.getByRole('button',{name:'到站',exact:true}).click();
  await expect.poll(()=>frequency(page)).toBe(880);expect(await page.evaluate(()=>(window as any).queueAudios.slice(0,-1).every((a:HTMLAudioElement)=>a.paused))).toBe(true);
  await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('动画时长',{exact:true}).fill('3');await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
  await page.getByLabel('导出时长模式').selectOption('custom');
- const pending=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await pending).saveAs('output/phase-arrival-v10.mp4');
+ const pending=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await pending).saveAs(testInfo.outputPath('phase-arrival-v10.mp4'));
 });
 test('a mismatched station skips its recording and never falls back to the full default announcement',async({page})=>{
  await seed(page,true);await apply(page);await expect.poll(()=>frequency(page)).toBe(440);await page.getByRole('button',{name:'播放',exact:true}).click();await page.getByRole('tab',{name:'线路车型',exact:true}).click();await page.getByLabel('车站名称',{exact:true}).fill('龙阳路');await page.getByRole('tab',{name:'声音',exact:true}).click();await expect(page.getByTestId('queue-audio-status')).toContainText('无可用片段');
@@ -44,14 +44,14 @@ test('a delayed station fallback starts from the beginning after preparation',as
  expect(await page.evaluate(()=>(window as any).queueStarts.at(-1))).toBe(0);
 });
 
-test('real local system station speech is composed and included in MP4 export',async({page})=>{
+test('real local system station speech is composed and included in MP4 export',async({page}, testInfo)=>{
  await seed(page,true,true);await apply(page);await page.getByRole('tab',{name:'线路车型',exact:true}).click();
  const pending=page.waitForResponse(response=>response.url().endsWith('/api/speech'));
  await page.getByLabel('车站名称',{exact:true}).fill('龙阳路');const response=await pending;expect(response.status()).toBe(200);
  const source=await response.body();expect(source.subarray(0,4).toString()).toBe('RIFF');expect(source.length).toBeGreaterThan(1000);
- const {writeFile}=await import('node:fs/promises');await writeFile('output/station-fallback-v10.wav',source);
+ const {writeFile}=await import('node:fs/promises');await writeFile(testInfo.outputPath('station-fallback-v10.wav'),source);
  await page.getByRole('tab',{name:'声音',exact:true}).click();await expect(page.getByTestId('queue-audio-status')).toContainText('已就绪');
  await page.getByRole('tab',{name:'动画',exact:true}).click();await page.getByLabel('动画时长',{exact:true}).fill('3');await page.getByRole('button',{name:'放大连接处屏幕',exact:true}).click();await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
  await page.getByLabel('导出时长模式').selectOption('custom');
- const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await download).saveAs('output/station-fallback-v10.mp4');
+ const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();await(await download).saveAs(testInfo.outputPath('station-fallback-v10.mp4'));
 });

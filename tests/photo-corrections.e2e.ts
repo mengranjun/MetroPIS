@@ -1,6 +1,5 @@
 /** 对照 06C02／06C03 的 LED 和电视显示，检查播放和导出。 */
 import { test, expect } from '@playwright/test';
-import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 
 test('preview does not reset its LED position at the export duration boundary', async ({page}) => {
@@ -54,7 +53,7 @@ test('06C02 and 06C03 share green down arrows and separated language phases', as
   await expect(page.locator('.message-preview')).toContainText('世纪大道到了。');
 });
 
-test('TV has a moving placeholder, supports replacement, and exports actual video frames', async ({page}) => {
+test('TV has a moving placeholder, supports replacement, and exports actual video frames', async ({page}, testInfo) => {
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto('/');
   await page.getByRole('button',{name:'播放',exact:true}).click();
@@ -65,9 +64,9 @@ test('TV has a moving placeholder, supports replacement, and exports actual vide
   await expect.poll(crop).not.toBe(first);
   await page.getByRole('button',{name:'暂停',exact:true}).click();
 
-  await mkdir('output',{recursive:true});
-  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=0xc335a5:s=320x180:r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p','output/my-tv-program.mp4'],{windowsHide:true});
-  await page.locator('input[type=file][accept="video/*"]').setInputFiles('output/my-tv-program.mp4');
+  const tvProgramPath = testInfo.outputPath('my-tv-program.mp4');
+  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=0xc335a5:s=320x180:r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p',tvProgramPath],{windowsHide:true});
+  await page.locator('input[type=file][accept="video/*"]').setInputFiles(tvProgramPath);
   await expect.poll(() => tv.evaluate((c:HTMLCanvasElement) => { const p=c.getContext('2d')!.getImageData(200,200,1,1).data;return p[0]>150&&p[1]<100&&p[2]>100; })).toBe(true);
   await page.getByRole('tab',{name:'动画',exact:true}).click();
   await expect(page.locator('.video-file-note')).toContainText('my-tv-program.mp4');
@@ -77,18 +76,17 @@ test('TV has a moving placeholder, supports replacement, and exports actual vide
   await page.getByLabel('导出时长模式').selectOption('custom');
   const download = page.waitForEvent('download');
   await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
-  await mkdir('output',{recursive:true});
-  await (await download).saveAs('output/pis-tv-custom-video.mp4');
+  await (await download).saveAs(testInfo.outputPath('pis-tv-custom-video.mp4'));
   await page.getByRole('button',{name:'恢复占位视频',exact:true}).click();
   await expect.poll(() => tv.evaluate((c:HTMLCanvasElement) => { const p=c.getContext('2d')!.getImageData(200,200,1,1).data;return p[0]>150&&p[1]<100&&p[2]>100; })).toBe(false);
   await page.getByRole('tab',{name:'线路车型',exact:true}).click();
   await page.evaluate(()=>window.scrollTo(0,0));
   await page.getByRole('heading',{name:'让下一站，动起来。'}).click();
   if (await page.getByRole('button',{name:'关闭提示',exact:true}).isVisible()) await page.getByRole('button',{name:'关闭提示',exact:true}).click();
-  await page.screenshot({path:'output/studio-photo-corrected.png',fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('studio-photo-corrected.png'),fullPage:true});
   await page.getByRole('button',{name:'放大电视屏幕'}).click();
   await expect(page.locator('.modal-backdrop')).toHaveCSS('opacity','1');
-  await page.screenshot({path:'output/tv-photo-corrected.png'});
+  await page.screenshot({path:testInfo.outputPath('tv-photo-corrected.png')});
   expect(errors).toEqual([]);
 });
 

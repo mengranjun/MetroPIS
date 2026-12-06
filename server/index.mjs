@@ -249,6 +249,9 @@ export async function createApp({
       res.setHeader('Content-Length', metadata.size);
       await pipeline(createReadStream(output), res, { signal: controller.signal });
     } catch (error) {
+      // 写错误响应前移除断连监听：Connection: close 下的 close 事件不应把 4xx 误判成取消。
+      req.off('aborted', onDisconnect);
+      res.off('close', onDisconnect);
       if (!res.headersSent && !res.destroyed) {
         if (!req.complete) res.setHeader('Connection', 'close');
         res.status(error instanceof ExportError ? error.status : 500).json({

@@ -39,6 +39,12 @@ describe('local speech audio for station fallback',()=>{
   const controller=new AbortController();const pending=post(url,{text:'当前站'},controller.signal).catch(()=>undefined);
   await vi.waitFor(()=>expect(started).toBe(true));controller.abort();await pending;await vi.waitFor(()=>expect(aborted).toBe(true));
  });
+ test.skipIf(process.platform!=='win32')('identifies the requested language when Windows has no usable voice',async()=>{
+  const url=await serve();
+  const response=await post(url,{text:'Station announcement',language:'zxx'});
+  expect(response.status).toBe(503);
+  expect((await response.json()).error).toMatch(/zxx.*系统语音.*导入录音/);
+ });
  test.skipIf(process.platform!=='win32')('synthesizes actual Chinese and English system speech without playing to speakers',async()=>{
   const url=await serve();for(const [text,language] of [['龙阳路','zh-CN'],['Current Station: Longyang Road.','en-US']]){
    const response=await post(url,{text,language});expect(response.status,await response.clone().text().then(t=>t.slice(0,200))).toBe(200);

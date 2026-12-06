@@ -1,6 +1,6 @@
 /** 验证各车型的双语动画、箭头模式、琥珀色玻璃和字形清晰度。 */
 import { test, expect } from '@playwright/test';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 
 test('bilingual scroll overrides arrival dwell and both rows move at the same pixel speed in all four modes', async ({ page }) => {
   await page.goto('/');
@@ -94,7 +94,7 @@ test('every arrow family applies the selected visibility mode to both fixed end 
   expect(result).toEqual([]);
 });
 
-test('09A03 and 09A04 show amber bilingual glass, a green steady default arrow, and no red metro logo', async ({ page }) => {
+test('09A03 and 09A04 show amber bilingual glass, a green steady default arrow, and no red metro logo', async ({ page }, testInfo) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts'); const { renderScreen } = await import('/src/renderer.ts');
@@ -118,7 +118,6 @@ test('09A03 and 09A04 show amber bilingual glass, a green steady default arrow, 
     }
     return captures;
   });
-  await mkdir('output', { recursive: true });
   for (const capture of result) {
     expect(capture.height).toBe(240);
     for (const frame of capture.counts) {
@@ -126,11 +125,11 @@ test('09A03 and 09A04 show amber bilingual glass, a green steady default arrow, 
       expect(frame.green).toBeGreaterThan(100); expect(frame.red).toBe(0);
     }
     expect(new Set(capture.counts.map(frame => frame.green)).size).toBe(1);
-    await writeFile(`output/v6-${capture.presetId}-amber-dual.png`, Buffer.from(capture.image.split(',')[1], 'base64'));
+    await writeFile(testInfo.outputPath(`v6-${capture.presetId}-amber-dual.png`), Buffer.from(capture.image.split(',')[1], 'base64'));
   }
 });
 
-test('09A02 English keeps recognizable five-by-seven letters and empty columns between adjacent glyphs', async ({ page }) => {
+test('09A02 English keeps recognizable five-by-seven letters and empty columns between adjacent glyphs', async ({ page }, testInfo) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts'); const { renderScreen } = await import('/src/renderer.ts');
@@ -151,8 +150,7 @@ test('09A02 English keeps recognizable five-by-seven letters and empty columns b
   expect(result.glyphs[4].slice(-2)).toEqual(['00110', '00110']);
   expect(result.glyphs[5]).toEqual(['00000', '00110', '00110', '00000', '00110', '00110', '00000']);
   expect(result.gaps).toEqual(Array(12).fill(true));
-  await mkdir('output', { recursive: true });
-  await writeFile('output/v6-09A02-crisp-english.png', Buffer.from(result.image.split(',')[1], 'base64'));
+  await writeFile(testInfo.outputPath('v6-09A02-crisp-english.png'), Buffer.from(result.image.split(',')[1], 'base64'));
 });
 
 test('non-ASCII custom English preserves accented and CJK glyphs', async ({ page }) => {

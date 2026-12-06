@@ -55,6 +55,7 @@ export interface StudioState {
   arrowHeadLength?: number; arrowHeadWidth?: number;
   duration: number; speed: number; fontScale: number; gap: number; sound: boolean; loop: boolean;
   customMessage: string; phase: 'next' | 'arriving'; volume: number;
+  customMessageDrafts?: Record<string, string>;
   terminalEn?: string;
   terminalFollowsDirection?: boolean;
   stationLabel?: string; stationLabelEn?: string;

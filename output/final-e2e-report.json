@@ -1,13 +1,13 @@
 {
   "config": {
     "argv": [
-      "C:\\Program Files\\nodejs\\node.exe",
-      "E:\\MurojProgram\\BcVjXM\\node_modules\\@playwright\\test\\cli.js",
+      "node",
+      "./node_modules/@playwright/test/cli.js",
       "test",
       "--reporter=list,json"
     ],
-    "configFile": "E:\\MurojProgram\\BcVjXM\\playwright.config.ts",
-    "rootDir": "E:/MurojProgram/BcVjXM/tests",
+    "configFile": "./playwright.config.ts",
+    "rootDir": "./tests",
     "failOnFlakyTests": false,
     "forbidOnly": false,
     "fullyParallel": false,
@@ -23,7 +23,7 @@
     "preserveOutput": "always",
     "projects": [
       {
-        "outputDir": "E:/MurojProgram/BcVjXM/test-results",
+        "outputDir": "./test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
@@ -31,7 +31,7 @@
         },
         "id": "",
         "name": "",
-        "testDir": "E:/MurojProgram/BcVjXM/tests",
+        "testDir": "./tests",
         "testIgnore": [],
         "testMatch": [
           "**/*.e2e.ts"
@@ -43,15 +43,15 @@
       {
         "grep": {},
         "grepInvert": null,
-        "outputDir": "E:\\MurojProgram\\BcVjXM\\test-results",
+        "outputDir": "./test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
           "actualWorkers": 1
         },
         "name": "",
-        "testDir": "E:\\MurojProgram\\BcVjXM\\tests",
-        "snapshotDir": "E:\\MurojProgram\\BcVjXM\\tests",
+        "testDir": "./tests",
+        "snapshotDir": "./tests",
         "testIgnore": [],
         "testMatch": "**/*.e2e.ts",
         "timeout": 90000,
@@ -1788,11 +1788,11 @@
                     },
                     {
                       "location": {
-                        "file": "E:\\MurojProgram\\BcVjXM\\tests\\ring-tv-corrections.e2e.ts",
+                        "file": "./tests/ring-tv-corrections.e2e.ts",
                         "column": 27,
                         "line": 21
                       },
-                      "message": "Error: page.evaluate: Test timeout of 90000ms exceeded.\n\n  19 | test('line 4 TV keeps two cards and the shared fonts for terminal and circle service',async({page})=>{\n  20 |   await page.goto('/');\n> 21 |   const result=await page.evaluate(async()=>{\n     |                           ^\n  22 |     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')!;\n  23 |     const native=ctx.fillText.bind(ctx);let words:Array<{text:string;y:number;font:string}>=[];\n  24 |     ctx.fillText=((text:string,x:number,y:number,maxWidth?:number)=>{words.push({text,y,font:ctx.font});if(maxWidth===undefined)native(text,x,y);else native(text,x,y,maxWidth);}) as typeof ctx.fillText;\n    at E:\\MurojProgram\\BcVjXM\\tests\\ring-tv-corrections.e2e.ts:21:27"
+                      "message": "Error: page.evaluate: Test timeout of 90000ms exceeded.\n\n  19 | test('line 4 TV keeps two cards and the shared fonts for terminal and circle service',async({page})=>{\n  20 |   await page.goto('/');\n> 21 |   const result=await page.evaluate(async()=>{\n     |                           ^\n  22 |     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')!;\n  23 |     const native=ctx.fillText.bind(ctx);let words:Array<{text:string;y:number;font:string}>=[];\n  24 |     ctx.fillText=((text:string,x:number,y:number,maxWidth?:number)=>{words.push({text,y,font:ctx.font});if(maxWidth===undefined)native(text,x,y);else native(text,x,y,maxWidth);}) as typeof ctx.fillText;\n    at ./tests/ring-tv-corrections.e2e.ts:21:27"
                     }
                   ],
                   "stdout": [],
@@ -1804,7 +1804,7 @@
                     {
                       "name": "error-context",
                       "contentType": "text/markdown",
-                      "path": "E:\\MurojProgram\\BcVjXM\\test-results\\ring-tv-corrections.e2e.ts-c52a3-terminal-and-circle-service\\error-context.md"
+                      "path": "./test-results/ring-tv-corrections.e2e.ts-c52a3-terminal-and-circle-service/error-context.md"
                     }
                   ]
                 }

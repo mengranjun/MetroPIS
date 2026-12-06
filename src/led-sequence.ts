@@ -82,7 +82,10 @@ export function layoutLegacyLedSequence(
     const width = measureWidth(stage);
     if (width <= 0) continue;
     const scroll = speed > 0 && (stage.kind === 'english' || width > viewport);
-    const duration = stageSeconds?.[stage.kind] ?? (scroll ? (viewport + width) / speed : 2.5);
+    const configured = stageSeconds?.[stage.kind];
+    const fallback = scroll ? (viewport + width) / speed : 2.5;
+    // 导入的老项目可能带 0/负数/NaN，需过滤以免 0/0 产生 NaN 坐标。
+    const duration = Number.isFinite(configured) && configured! > 0 ? configured! : fallback;
     timeline.push({...stage, start: nextStart, end: nextStart + duration, width, scroll});
     nextStart += duration + stagePause;
   }
@@ -98,7 +101,7 @@ export function getLegacyLedPlacement(
   if (!layout.repeat) return undefined;
   const elapsed = singlePass ? time : time % layout.repeat;
   const active = layout.timeline.find(stage => elapsed >= stage.start && elapsed < stage.end);
-  if (!active) return undefined;
+  if (!active || !(active.end > active.start)) return undefined;
   const progress = (elapsed - active.start) / (active.end - active.start);
   const x = active.scroll ? viewport - progress * (viewport + active.width) : (viewport - active.width) / 2;
   return {text: active.text, english: active.kind === 'english', x};

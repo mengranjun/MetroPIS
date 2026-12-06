@@ -176,8 +176,14 @@ export function isTerminalStation(state:StudioState):boolean {
   if(!selected)return false;
   const terminal=(state.terminal || state.direction).trim();
   if(getPreset(state.presetId).line==='4')return shouldShowTerminal(state)&&selected===terminal;
-  const route=getRouteStations(state);
-  return selected===terminal || selected===route[0]?.zh || selected===route.at(-1)?.zh;
+  if(selected===terminal)return true;
+  const route=getOrderedRouteStations(state);
+  if(route.some(station=>station.zh===terminal))return false;
+  if(selected===route.at(-1)?.zh)return true;
+  if(selected!==route[0]?.zh)return false;
+  // With a custom direction and terminal, older branch scenes can match either endpoint.
+  const physical=getPhysicalRouteStations(state),direction=state.direction.trim();
+  return direction!==physical[0]?.zh && direction!==physical.at(-1)?.zh;
 }
 
 export function isTerminalAnnouncement(state:StudioState):boolean {
@@ -197,8 +203,9 @@ export function getTransferLines(state:StudioState):string[] {
     ? (state.transferLines??'').split(/[,，、;；\s]+/)
     : getPhysicalRouteStations(state).filter(station=>station.zh===state.nextStation.trim()).flatMap(station=>station.transfers??[]);
   const ownLine=getPreset(state.presetId).line;
+  const known=new Set(LINES.map(line=>line.id));
   return [...new Set(raw.filter(id=>/^\d+$/.test(id)).map(Number).filter(id=>Number.isSafeInteger(id)&&id>0).map(String))]
-    .filter(id=>id!==ownLine).sort((a,b)=>Number(a)-Number(b));
+    .filter(id=>id!==ownLine && known.has(id)).sort((a,b)=>Number(a)-Number(b));
 }
 
 export function hasMaglevTransfer(state:StudioState):boolean {
@@ -265,7 +272,7 @@ function renderAnnouncement(templates: AnnouncementParts, state: StudioState): A
     door: state.doorSide === 'right' ? '右' : '左',
     doorEn: state.doorSide,
     get ring() { return preset.line === '4' ? getRingDirection(state) : ''; },
-    get servicePrefix() { return preset.line === '16' ? getService16AnnouncementPrefix(state) : ''; },
+    get servicePrefix() { return preset.line === '16' ? getService16AnnouncementPrefix(state, getOrderedRouteStations(state)) : ''; },
     transfer: transfer.chinese + exit.chinese,
     transferEn: [transfer.english, exit.english].filter(Boolean).join(' '),
   };
@@ -365,9 +372,27 @@ export function getPhysicalRouteStations(state:StudioState):Station[] {
   return route;
 }
 
+function getRouteStops(state:StudioState):{stations:Station[];reverse:boolean} {
+  const route=getPhysicalRouteStations(state),line=getPreset(state.presetId).line;
+  const reverse=line==='4'?getRingDirection(state)==='内圈':state.direction.trim()===route[0]?.zh;
+  if(line!=='16')return {stations:route,reverse};
+  const stops=getService16Stations(route,state.serviceMode16);
+  const terminal=(state.terminal || state.direction).trim();
+  const end=stops.findIndex(station=>station.zh===terminal);
+  const start=reverse?stops.length-1:0;
+  if(end<0 || end===start)return {stations:stops,reverse};
+  return {stations:reverse?stops.slice(end):stops.slice(0,end+1),reverse};
+}
+
+/** Active service stops in physical track order, for fixed route maps. */
 export function getRouteStations(state:StudioState):Station[] {
-  const route=getPhysicalRouteStations(state);
-  return getPreset(state.presetId).line==='16'?getService16Stations(route,state.serviceMode16):route;
+  return getRouteStops(state).stations;
+}
+
+/** Active service stops in travel order, from origin to destination. */
+export function getOrderedRouteStations(state:StudioState):Station[] {
+  const {stations,reverse}=getRouteStops(state);
+  return reverse?stations.reverse():stations;
 }
 
 export function followsRouteTerminal(state: StudioState): boolean {
@@ -401,21 +426,15 @@ export function selectRouteDirection(state: StudioState, direction: string): Stu
   return next;
 }
 
-function orderedRoute(state:StudioState):Station[] {
-  const route=getRouteStations(state),ring=getPreset(state.presetId).line==='4';
-  if(ring?getRingDirection(state)==='内圈':state.direction.trim()===route[0]?.zh)route.reverse();
-  return route;
-}
-
 export function getAdjacentStations(state:StudioState):{previous:Station|null;following:Station|null} {
-  const route=orderedRoute(state),index=route.findIndex(s=>s.zh===state.nextStation.trim());
+  const route=getOrderedRouteStations(state),index=route.findIndex(s=>s.zh===state.nextStation.trim());
   if(index<0)return {previous:null,following:null};
   if(getPreset(state.presetId).line==='4')return {previous:route[(index-1+route.length)%route.length],following:route[(index+1)%route.length]};
   return {previous:route[index-1]??null,following:route[index+1]??null};
 }
 
 export function getVisibleStations(state: StudioState): Station[] {
-  const route=orderedRoute(state),index=route.findIndex(s=>s.zh===state.nextStation.trim());
+  const route=getOrderedRouteStations(state),index=route.findIndex(s=>s.zh===state.nextStation.trim());
   if(state.neighborMode==='custom'||index<0)return [
     {zh:state.previousStation || '上一站',en:state.previousStationEn || 'Previous station'},
     {zh:state.nextStation || '自定义车站',en:state.nextStationEn || 'Custom station'},
@@ -438,15 +457,21 @@ export function selectDisplayPreset(state: StudioState, displayPresetId?: string
 
 export function selectPreset(state: StudioState, presetId: string): StudioState {
   const next = getPreset(presetId);
+  const previousLine = getPreset(state.presetId).line;
   const arrowPosition = state.displayPresetId || next.id === state.presetId
     ? state.arrowPosition
     : next.defaultArrowPosition ?? 'right';
-  if (getPreset(state.presetId).line === next.line) return { ...state, presetId: next.id, arrowPosition };
+  if (previousLine === next.line) return { ...state, presetId: next.id, arrowPosition };
+  const drafts = { ...state.customMessageDrafts };
+  const customMessage = drafts[next.line] ?? '';
+  delete drafts[next.line];
+  if (state.customMessage) drafts[previousLine] = state.customMessage;
+  else delete drafts[previousLine];
   const line = getLine(next.line);
   const route=next.line==='16'?getService16Stations(line.stations,state.serviceMode16):line.stations;
   const station = route[Math.floor(route.length / 2)];
   const terminal = next.line==='4'?'宜山路':line.stations.at(-1)!.zh;
-  return { ...state, presetId: next.id, nextStation: station.zh, nextStationEn: station.en, direction: next.line === '4' ? '外圈' : terminal, terminal, terminalEn:'', terminalFollowsDirection:next.line!=='4', customMessage: '',arrowPosition,routeBranch:line.branches?.[0]?.id??'',neighborMode:'auto',previousStation:'',previousStationEn:'',followingStation:'',followingStationEn:'',ringDirection:'outer',showTerminal:next.line!=='4' };
+  return { ...state, presetId: next.id, nextStation: station.zh, nextStationEn: station.en, direction: next.line === '4' ? '外圈' : terminal, terminal, terminalEn:'', terminalFollowsDirection:next.line!=='4', customMessage, customMessageDrafts: Object.keys(drafts).length ? drafts : undefined, arrowPosition,routeBranch:line.branches?.[0]?.id??'',neighborMode:'auto',previousStation:'',previousStationEn:'',followingStation:'',followingStationEn:'',ringDirection:'outer',showTerminal:next.line!=='4' };
 }
 
 export function displayState(state: StudioState): StudioState {
@@ -559,6 +584,15 @@ export function parseProject(json: string): StudioState {
   }
   for(const [key,allowed] of [['neighborMode',['auto','custom']],['ringDirection',['inner','outer']],['displayMode',['normal','zh-static-en-scroll','bilingual-static','bilingual-scroll']],['singleLineSequence',['separate','follow']],['serviceMode16',['local','express','direct']],['terminalArrivalMode',['auto','on','off']],['transferMode',['auto','custom','off']],['arrowMode',['auto','steady','blink','off']]] as const)if(s[key]!==undefined&&!allowed.includes(s[key] as never))throw new Error(`项目的 ${key} 设置无效。`);
   const read=Object.fromEntries(Object.entries(DEFAULT_STATE).map(([key,fallback]) => [key,s[key] === undefined ? fallback : s[key]])) as unknown as StudioState;
+  const drafts = s.customMessageDrafts;
+  if (drafts !== undefined) {
+    if (!drafts || typeof drafts !== 'object' || Array.isArray(drafts) ||
+        Object.entries(drafts).some(([lineId, message]) =>
+          !LINES.some(line => line.id === lineId) || typeof message !== 'string' || message.length > 2000)) {
+      throw new Error('项目的分线路滚动文案草稿无效或过长。');
+    }
+    read.customMessageDrafts = drafts as Record<string, string>;
+  }
   if (s.ordinaryTemplates !== undefined) read.ordinaryTemplates = parseOrdinaryTemplates(s.ordinaryTemplates);
   if (s.tvSpeed === undefined) read.tvSpeed = read.speed;
   if (s.backToBackSpeed === undefined) read.backToBackSpeed = read.speed;

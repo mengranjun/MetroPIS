@@ -2,8 +2,8 @@
 import { describe, expect, test } from 'vitest';
 import { inferAudioMetadata } from '../src/audio-library';
 import {
-  DEFAULT_STATE, PRESETS, getAdjacentStations, getLine, getPreset, getRouteStations,
-  getTerminalEnglish, getTransferLines, parseProject, selectPreset,
+  DEFAULT_STATE, PRESETS, buildMessageParts, getAdjacentStations, getLine, getPreset, getRouteStations,
+  getTerminalEnglish, getTransferLines, isTerminalAnnouncement, parseProject, selectPreset, selectRouteDirection,
 } from '../src/data';
 
 const provisionalPresetId = '22-TEMP-18A02';
@@ -43,6 +43,19 @@ describe('Shanghai Line 22', () => {
       previous: { zh: '陈家镇' }, following: { zh: '凌空北路' },
     });
     expect(getTerminalEnglish(state)).toBe("Yu'an");
+  });
+
+  test.each([['裕安', '金吉路'], ['金吉路', '裕安']])('treats %s as the destination and %s as the origin', (destination, origin) => {
+    const state = selectRouteDirection(selectPreset(DEFAULT_STATE, provisionalPresetId), destination);
+    expect(state.terminal).toBe(destination);
+    for (const phase of ['next', 'arriving'] as const) {
+      const atOrigin = { ...state, phase, nextStation: origin };
+      const atDestination = { ...state, phase, nextStation: destination };
+      expect(isTerminalAnnouncement(atOrigin)).toBe(false);
+      expect(buildMessageParts(atOrigin).english).not.toContain('terminal station');
+      expect(isTerminalAnnouncement(atDestination)).toBe(true);
+      expect(buildMessageParts(atDestination).english).toContain('terminal station');
+    }
   });
 
   test.each([

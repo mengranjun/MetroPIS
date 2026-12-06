@@ -1,6 +1,6 @@
 /** 验证支线选择、邻站编辑、环线设置、单屏预览和导出。 */
 import {test,expect} from '@playwright/test';
-import {mkdir,readFile} from 'node:fs/promises';
+import {readFile} from 'node:fs/promises';
 
 test('branch selector exposes missing terminals and editable station neighbours',async({page})=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('5');
@@ -32,7 +32,7 @@ test('ring circulation and optional terminal are independent and persist',async(
   await expect(page.getByLabel('本次终点站',{exact:true})).toHaveValue('  回库终点');
 });
 
-test('all-mode selector, fourth-screen focus and actual MP4 export work together',async({page})=>{
+test('all-mode selector, fourth-screen focus and actual MP4 export work together',async({page}, testInfo)=>{
   await page.goto('/');await page.getByLabel('运营线路',{exact:true}).selectOption('6');await page.getByRole('button',{name:'06C04',exact:false}).click();
   await expect(page.locator('canvas')).toHaveCount(4);
   await page.getByRole('tab',{name:'动画',exact:true}).click();
@@ -45,12 +45,12 @@ test('all-mode selector, fourth-screen focus and actual MP4 export work together
   await page.getByRole('button',{name:'导出此屏幕',exact:true}).click();
   await page.getByLabel('导出时长模式').selectOption('custom');
   const download=page.waitForEvent('download');await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
-  await mkdir('output',{recursive:true});await(await download).saveAs('output/pis-back-to-back.mp4');
+  await(await download).saveAs(testInfo.outputPath('pis-back-to-back.mp4'));
   await page.getByLabel('LED显示模式',{exact:true}).selectOption('bilingual-static');
   await page.evaluate(()=>{window.scrollTo(0,0);document.querySelector('.sidebar-body')?.scrollTo(0,0);});
   if(await page.getByRole('button',{name:'关闭提示',exact:true}).isVisible())await page.getByRole('button',{name:'关闭提示',exact:true}).click();
   await page.getByRole('heading',{name:'让下一站，动起来。'}).click();
-  await page.screenshot({path:'output/studio-expanded-pis.png',fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('studio-expanded-pis.png'),fullPage:true});
 });
 
 test('neighbor English clears inherited translations for custom names and keeps matched padding',async({page})=>{

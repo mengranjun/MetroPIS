@@ -1,7 +1,6 @@
 /** 覆盖工作台编辑、预览、全目录渲染、移动端布局和 MP4 导出。 */
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
 
 function wav(seconds: number) {
   const samples = Math.round(48000 * seconds);
@@ -11,7 +10,7 @@ function wav(seconds: number) {
   return audio;
 }
 
-test('editor, synchronized screens, custom text and focused preview', async ({page}) => {
+test('editor, synchronized screens, custom text and focused preview', async ({page}, testInfo) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto('/');
   await expect(page.getByRole('heading',{name:'让下一站，动起来。'})).toBeVisible();
@@ -36,8 +35,7 @@ test('editor, synchronized screens, custom text and focused preview', async ({pa
   await page.getByLabel('行车方向',{exact:true}).fill('港城路');
   await page.evaluate(() => window.scrollTo(0,0));
   await page.getByRole('heading',{name:'让下一站，动起来。'}).click();
-  await mkdir('output',{recursive:true});
-  await page.screenshot({path:'output/studio-desktop.png',fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('studio-desktop.png'),fullPage:true});
   await page.getByLabel('运营线路',{exact:true}).selectOption('14');
   await expect(page.getByLabel('车站名称',{exact:true})).not.toHaveValue('世纪大道');
   await page.getByRole('tab',{name:'动画',exact:true}).click();
@@ -47,7 +45,7 @@ test('editor, synchronized screens, custom text and focused preview', async ({pa
   expect(errors).toEqual([]);
 });
 
-test('all screens export a real silent MP4', async ({page}) => {
+test('all screens export a real silent MP4', async ({page}, testInfo) => {
   await page.goto('/');
   await page.getByRole('tab',{name:'动画',exact:true}).click();
   await page.getByLabel('动画时长',{exact:true}).fill('3');
@@ -56,11 +54,11 @@ test('all screens export a real silent MP4', async ({page}) => {
   const download = page.waitForEvent('download');
   await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
   const file = await download;
-  await file.saveAs('output/pis-demo-silent.mp4');
+  await file.saveAs(testInfo.outputPath('pis-demo-silent.mp4'));
   await expect(page.getByRole('dialog',{name:'导出视频'})).not.toBeVisible();
 });
 
-test('single-screen MP4 plays audio during the initial blank second and projects save', async ({page}) => {
+test('single-screen MP4 plays audio during the initial blank second and projects save', async ({page}, testInfo) => {
   await page.goto('/');
   await page.locator('input[type=file][accept="audio/*"]').setInputFiles({name:'test-tone.wav',mimeType:'audio/wav',buffer:wav(4)});
   await page.getByRole('tab',{name:'动画',exact:true}).click();
@@ -71,8 +69,9 @@ test('single-screen MP4 plays audio during the initial blank second and projects
   await page.getByLabel('导出时长模式').selectOption('custom');
   const download = page.waitForEvent('download');
   await page.getByRole('button',{name:'生成 MP4',exact:true}).click();
-  await (await download).saveAs('output/pis-demo-audio.mp4');
-  const samples = execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-nostdin', '-v', 'error', '-i', 'output/pis-demo-audio.mp4',
+  const audioPath = testInfo.outputPath('pis-demo-audio.mp4');
+  await (await download).saveAs(audioPath);
+  const samples = execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-nostdin', '-v', 'error', '-i', audioPath,
     '-map', '0:a:0', '-af', 'aresample=async=1:first_pts=0', '-t', '0.5', '-ac', '1', '-ar', '8000', '-f', 's16le', '-'], {windowsHide:true});
   let peak = 0;
   for (let i = 0; i + 1 < samples.length; i += 2) peak = Math.max(peak, Math.abs(samples.readInt16LE(i)));
@@ -81,7 +80,7 @@ test('single-screen MP4 plays audio during the initial blank second and projects
   expect((await project).suggestedFilename()).toContain('.json');
 });
 
-test('narrow viewport has no horizontal overflow and controls remain usable', async ({page}) => {
+test('narrow viewport has no horizontal overflow and controls remain usable', async ({page}, testInfo) => {
   await page.setViewportSize({width:390,height:844});
   await page.goto('/');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -89,7 +88,7 @@ test('narrow viewport has no horizontal overflow and controls remain usable', as
   await page.getByRole('button',{name:'放大电视屏幕'}).click();
   await expect(page.getByRole('dialog',{name:'单屏放大'})).toBeVisible();
   await page.getByRole('button',{name:'关闭放大'}).click();
-  await page.screenshot({path:'output/studio-mobile.png',fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('studio-mobile.png'),fullPage:true});
 });
 
 test('every catalog model renders all five screen scopes', async ({page}) => {
