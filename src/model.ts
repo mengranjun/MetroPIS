@@ -64,6 +64,8 @@ export interface StudioState {
   terminalArrivalZh?: string; terminalArrivalEn?: string;
   terminalNextZh?: string; terminalNextEn?: string;
   ordinaryTemplates?: Record<string, OrdinaryAnnouncementTemplates>;
+  aiSpeechText?: OrdinaryAnnouncementTemplates;
+  aiSpeechTemplates?: Record<string, OrdinaryAnnouncementTemplates>;
   transferMode?: 'auto' | 'custom' | 'off'; transferLines?: string;
   arrowMode?: 'auto' | 'steady' | 'blink' | 'off';
   arrowOnDuration?: number; arrowOffDuration?: number;

@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { installSpeechRoutes } from './speech.mjs';
+import { installVoiceCloneRoutes } from './voice-clone.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const uploadLimit = 512 * 1024 * 1024;
@@ -162,6 +163,8 @@ export async function createApp({
   maxConcurrent = 2,
   speechSynthesize,
   speechTimeoutMs = 30000,
+  voiceCloneSynthesize,
+  voiceCloneTimeoutMs,
 } = {}) {
   const app = express();
   app.disable('x-powered-by');
@@ -190,6 +193,7 @@ export async function createApp({
 
   app.get('/api/health', async (_req, res) => res.json({ ok: true, ffmpeg: await available() }));
   const disposeSpeech = installSpeechRoutes(app,{synthesize:speechSynthesize,timeoutMs:speechTimeoutMs});
+  const disposeVoiceClone = installVoiceCloneRoutes(app, { root, synthesize: voiceCloneSynthesize, timeoutMs: voiceCloneTimeoutMs });
 
   app.post('/api/export', async (req, res) => {
     if (disposed) { res.status(503).json({ error: '服务正在关闭，请稍后重试。' }); return; }
@@ -284,9 +288,8 @@ export async function createApp({
   }
   app.locals.dispose = async () => {
     disposed = true;
-    await disposeSpeech();
     for (const job of jobs) job.controller.abort(abortError());
-    await Promise.allSettled([...jobs].map((job) => job.done));
+    await Promise.allSettled([disposeSpeech(), disposeVoiceClone(), ...[...jobs].map(job => job.done)]);
     await vite?.close();
   };
   return app;

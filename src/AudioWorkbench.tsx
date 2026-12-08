@@ -48,6 +48,12 @@ function restoreEntries<T>(entries: T[], removed: RemovedEntry<T>[]) {
   return restored;
 }
 
+function mergeProjectQueue(previous: AudioLibraryState, project: AudioLibraryState): AudioLibraryState {
+  const assets = new Map(previous.assets.map(asset => [asset.id, asset]));
+  for (const asset of project.assets) assets.set(asset.id, asset);
+  return { assets: [...assets.values()], queue: project.queue };
+}
+
 function readPreferences(): Preferences {
   const fallback: Preferences = { selectedId: '', search: '', sort: 'name-asc', prioritize: true, batch: emptyMetadata() };
   try {
@@ -107,6 +113,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   const inputRef = useRef<HTMLInputElement>(null), launcherRef = useRef<HTMLButtonElement>(null), dialogRef = useRef<HTMLElement>(null), audioRef = useRef<HTMLAudioElement>(null);
   const controllerRef = useRef<AbortController | null>(null), saveVersion = useRef(0), importLock = useRef(false);
   const pendingBatches = useRef<ImportBatch[]>([]);
+  const projectRestore = useRef<Promise<AudioLibraryState> | null>(null);
   const assetsById = useMemo(() => new Map(library.assets.map(asset => [asset.id, asset])), [library.assets]);
   const selected = assetsById.get(preferences.selectedId);
   const filteredAssets = useMemo(() => {
@@ -128,19 +135,22 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
       return loadAudioLibrary();
     },
     restoreProjectQueue: async incoming => {
-      let restored: AudioLibraryState;
       const write = libraryWriteChain.catch(() => {}).then(async () => {
         const previous = await loadAudioLibrary();
-        const assets = new Map(previous.assets.map(asset => [asset.id, asset]));
-        for (const asset of incoming.assets) assets.set(asset.id, asset);
-        restored = { assets: [...assets.values()], queue: incoming.queue };
+        const restored = mergeProjectQueue(previous, incoming);
         await saveAudioLibrary(restored);
+        return restored;
       });
-      libraryWriteChain = write;
-      await write;
-      setLibrary(restored!);
-      setRemoval(null);
-      setLoaded(true);
+      projectRestore.current = write;
+      libraryWriteChain = write.then(() => {}, () => {});
+      try {
+        const restored = await write;
+        setLibrary(previous => mergeProjectQueue(previous, restored));
+        setRemoval(null);
+        setLoaded(true);
+      } finally {
+        projectRestore.current = null;
+      }
     },
   }), [library, loaded]);
 
@@ -305,6 +315,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
         setStatus(`正在导入 ${files.length} 个音频…`);
         try {
           const imported = await importAudioFiles(files, metadata);
+          await projectRestore.current?.catch(() => {});
           setLibrary(previous => ({ ...previous, assets: [...previous.assets, ...imported] }));
           if (imported[0]) patchPreferences({ selectedId: imported[0].id });
           importedCount += imported.length;

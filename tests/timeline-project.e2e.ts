@@ -31,13 +31,36 @@ test('the preview mode buttons switch between one scene and a seekable multi-sto
   const duration = Number(await timeline.getAttribute('max'));
   const screen = page.getByRole('img', { name: /^贯通道显示屏/ });
   await expect(screen).toHaveAccessibleName(/下一站世纪大道/);
-  await timeline.fill(String(duration * 0.95));
+  await timeline.fill(String(duration));
   await expect(screen).toHaveAccessibleName(/当前站源深体育中心/);
   await mode.getByRole('button', { name: '单场景' }).click();
   await expect(screen).toHaveAccessibleName(/下一站世纪大道/);
   await mode.getByRole('button', { name: '连续报站' }).click();
   await page.reload();
   await expect(mode.getByRole('button', { name: '连续报站' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('the mobile preview exposes the mode buttons and saves custom segment settings', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const mode = page.getByRole('group', { name: '报站播放模式' });
+  await mode.getByRole('button', { name: '连续报站' }).click();
+  await expect(mode).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('continuous-preview-mobile.png') });
+  await page.locator('.preview-mode-bar').getByRole('button', { name: '编辑分镜' }).click();
+  const editor = page.getByRole('region', { name: '连续报站分镜' });
+  await expect(editor).toBeFocused();
+  const duration = editor.getByRole('spinbutton', { name: '片段时长（秒）' });
+  await duration.fill('4.5');
+  await duration.press('Tab');
+  await editor.getByLabel('片段开门方向').selectOption('left');
+  await editor.getByLabel('片段完整滚动文案').fill('请从左侧车门下车');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.reload();
+  await expect(mode.getByRole('button', { name: '连续报站' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(duration).toHaveValue('4.5');
+  await expect(editor.getByLabel('片段开门方向')).toHaveValue('left');
+  await expect(editor.getByLabel('片段完整滚动文案')).toHaveValue('请从左侧车门下车');
 });
 
 test('a complete project restores scene, timeline and referenced media in a fresh browser context', async ({ page, browser }, testInfo) => {

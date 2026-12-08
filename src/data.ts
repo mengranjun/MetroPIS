@@ -487,22 +487,29 @@ export function getTerminalEnglish(state:StudioState):string {
   return match ? `${name.match(/^\s*/)?.[0] ?? ''}${match.en}${name.match(/\s*$/)?.[0] ?? ''}` : name;
 }
 
-function parseOrdinaryTemplates(value: unknown): NonNullable<StudioState['ordinaryTemplates']> {
+function parseAnnouncementFields(value: unknown, label: string, presetId?: string): OrdinaryAnnouncementTemplates {
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('项目的普通报站模板格式无效。');
-  const parsed: NonNullable<StudioState['ordinaryTemplates']> = {};
+    throw new Error(`项目的${label}${presetId ? '车型或' : ''}格式无效。`);
+  const entry = value as Record<string, unknown>;
+  const fields: OrdinaryAnnouncementTemplates = {};
+  for (const key of ['nextZh', 'nextEn', 'arrivalZh', 'arrivalEn'] as const) {
+    const field = entry[key];
+    if (field === undefined) continue;
+    if (typeof field !== 'string' || field.length > 2000)
+      throw new Error(`项目的${label}文字无效或过长${presetId ? `（${presetId}）` : ''}。`);
+    fields[key] = field;
+  }
+  return fields;
+}
+
+function parseAnnouncementTemplates(value: unknown, label: string): Record<string, OrdinaryAnnouncementTemplates> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error(`项目的${label}格式无效。`);
+  const parsed: Record<string, OrdinaryAnnouncementTemplates> = {};
   for (const [presetId, entry] of Object.entries(value)) {
-    if (!PRESETS.some(preset => preset.id === presetId) || !entry || typeof entry !== 'object' || Array.isArray(entry))
-      throw new Error('项目的普通报站模板车型或格式无效。');
-    const fields: OrdinaryAnnouncementTemplates = {};
-    for (const key of ['nextZh', 'nextEn', 'arrivalZh', 'arrivalEn'] as const) {
-      const field: unknown = entry[key];
-      if (field === undefined) continue;
-      if (typeof field !== 'string' || field.length > 2000)
-        throw new Error(`项目的普通报站模板文字无效或过长（${presetId}）。`);
-      fields[key] = field;
-    }
-    parsed[presetId] = fields;
+    if (!PRESETS.some(preset => preset.id === presetId))
+      throw new Error(`项目的${label}车型或格式无效。`);
+    parsed[presetId] = parseAnnouncementFields(entry, label, presetId);
   }
   return parsed;
 }
@@ -593,7 +600,9 @@ export function parseProject(json: string): StudioState {
     }
     read.customMessageDrafts = drafts as Record<string, string>;
   }
-  if (s.ordinaryTemplates !== undefined) read.ordinaryTemplates = parseOrdinaryTemplates(s.ordinaryTemplates);
+  if (s.ordinaryTemplates !== undefined) read.ordinaryTemplates = parseAnnouncementTemplates(s.ordinaryTemplates, '普通报站模板');
+  if (s.aiSpeechText !== undefined) read.aiSpeechText = parseAnnouncementFields(s.aiSpeechText, 'AI 播报文案');
+  if (s.aiSpeechTemplates !== undefined) read.aiSpeechTemplates = parseAnnouncementTemplates(s.aiSpeechTemplates, 'AI 普通报站模板');
   if (s.tvSpeed === undefined) read.tvSpeed = read.speed;
   if (s.backToBackSpeed === undefined) read.backToBackSpeed = read.speed;
   if(s.ringDirection===undefined)read.ringDirection=read.direction.trim()==='内圈'?'inner':'outer';

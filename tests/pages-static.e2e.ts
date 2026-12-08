@@ -73,6 +73,7 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     await expect(station).toHaveValue('网页测试站');
 
     await page.getByRole('tab', {name:'声音', exact:true}).click();
+    await expect(page.getByLabel('自动播报引擎').getByRole('option', { name: /Qwen3-TTS/ })).toBeDisabled();
     await page.getByRole('button', {name:'打开音频工作台'}).click();
     const workbench = page.getByRole('dialog', {name:'音频素材与播报队列'});
     await expect(workbench.getByText('已保存到此浏览器', {exact:true})).toBeVisible();
@@ -112,6 +113,25 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     }, bytes.toString('base64'));
     expect(size[0]).toBeGreaterThan(0);
     expect(size[1]).toBeGreaterThan(0);
+
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', { name: '连续报站', exact: true }).click();
+    const editor = page.getByRole('region', { name: '连续报站分镜' });
+    for (let index = 1; index <= 4; index++) {
+      await editor.getByRole('button', { name: new RegExp(`^预览第 ${index} 段`) }).click();
+      const duration = editor.getByRole('spinbutton', { name: '片段时长（秒）' });
+      await duration.fill('0.5');
+      await duration.press('Tab');
+    }
+    await page.getByRole('button', { name: '导出视频', exact: true }).click();
+    await expect(dialog.getByText('按分镜时长导出')).toBeVisible();
+    await expect(dialog.getByText(/2 秒 · 24 FPS/)).toBeVisible();
+    const timelineDownload = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '生成 WebM', exact: true }).click();
+    const timeline = await timelineDownload;
+    expect(timeline.suggestedFilename()).toMatch(/连续报站.*\.webm$/);
+    expect((await readFile(await timeline.path())).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
+
     expect(backendRequests).toEqual([]);
     expect(failedAssets).toEqual([]);
     expect(errors).toEqual([]);

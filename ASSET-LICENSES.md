@@ -7,6 +7,12 @@
 | [`public/media/pis-placeholder.mp4`](public/media/pis-placeholder.mp4) | 项目用程序绘制的无声列车循环动画。 [制作说明](public/media/README.md) |
 | [`output/my-tv-program.mp4`](output/my-tv-program.mp4) | 测试用无声纯色片段，由 FFmpeg 生成。 [生成脚本](tests/photo-corrections.e2e.ts) |
 
+以下素材版权不属于上述声明，不应重新分发、商用。
+
+| 素材         | 素材来源（AI素材源）   | 版权         |
+| ------------ | ---------------------- | ------------ |
+| AI生成的音频 | 线下录制或网络开放素材 | 上海申通地铁 |
+
 ## LED 点阵字形
 
 [`src/led-thin-glyphs.ts`](src/led-thin-glyphs.ts) 提取了 Ark Pixel Font 2026.11.10 简体中文 12 像素等宽字形中的常用报站字符。原字形 © 2021 TakWolf，按 SIL Open Font License 1.1 分发。[上游发布](https://github.com/TakWolf/ark-pixel-font/releases/tag/2026.11.10) [许可全文](public/licenses/ark-pixel-ofl.txt)

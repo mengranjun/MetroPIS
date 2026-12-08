@@ -56,11 +56,13 @@ async function decode(context: AudioContext, file: File, signal?: AbortSignal) {
 
 export async function prepareTimelineAudio(
   state: StudioState, segments: readonly TimelineSegment[],
-  { audioFile, library }: { audioFile: File | null; library: AudioLibraryState | null },
+  { audioFile, library, segmentFiles }: {
+    audioFile: File | null; library: AudioLibraryState | null; segmentFiles?: readonly (File | null)[];
+  },
   signal?: AbortSignal, onProgress?: (message: string) => void,
 ): Promise<File | null> {
   signal?.throwIfAborted();
-  if (!audioFile && !library) return null;
+  if (!audioFile && !library && !segmentFiles?.some(Boolean)) return null;
   const duration = getTimelineDuration(segments);
   if (!Number.isFinite(duration) || duration > MAX_TIMELINE_SECONDS ||
       segments.some(segment => !Number.isFinite(segment.duration) || segment.duration <= 0))
@@ -80,6 +82,8 @@ export async function prepareTimelineAudio(
       const end = Math.min(frames, Math.round(elapsed * RATE));
       const scene = getTimelineScene(state, segment);
       if (!scene.sound || !scene.volume) continue;
+      const segmentFile = segmentFiles?.[index];
+      if (segmentFiles && !segmentFile) continue;
       const context = getSceneAudioContext(scene);
       const selected = library && resolveAudioQueue(library.queue, context);
       if (selected && !selected.length) continue;
@@ -87,7 +91,9 @@ export async function prepareTimelineAudio(
       if (typeof AudioContext === 'undefined') throw new Error('此浏览器不支持音频解码，请使用新版 Chrome 或 Edge。');
       decoder ??= new AudioContext({ sampleRate: RATE });
       let buffer: AudioBuffer;
-      if (library && selected) {
+      if (segmentFile) {
+        buffer = await decode(decoder, segmentFile, signal);
+      } else if (library && selected) {
         // 纯录音只依赖所选队列项。替代语音还依赖站名和报站文案。
         const key = JSON.stringify(selected.some(item => item.mismatch === 'speak') ? context : selected.map(item => item.id));
         const cached = recent.get(key);

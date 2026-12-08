@@ -1,0 +1,143 @@
+.voice-clone-panel {
+  display:grid;
+  gap:12px;
+  min-width:0;
+  margin:16px 0;
+  padding:16px 0 0;
+  border-top:1px solid var(--border);
+}
+
+.voice-clone-panel .voice-clone-heading {
+  margin:0;
+}
+
+.voice-clone-panel :is(.voice-clone-hint,.voice-clone-service,.voice-clone-note,.voice-clone-error,.voice-clone-confirm p) {
+  margin:0;
+  font-size:12px;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+
+.voice-clone-hint,.voice-clone-service {
+  color:var(--color-text-secondary);
+}
+
+.voice-clone-service {
+  padding:7px 9px;
+  border-radius:7px;
+  background:#f2f5f0;
+}
+
+.voice-clone-language {
+  display:grid;
+  gap:6px;
+  min-width:0;
+  margin:0;
+  padding:0;
+  border:0;
+}
+
+.voice-clone-language legend {
+  margin-bottom:6px;
+  padding:0;
+  color:#3a5147;
+  font-size:12px;
+  font-weight:600;
+}
+
+.voice-clone-language select:disabled {
+  color:var(--color-text-secondary);
+  background:#f7f9f7;
+  cursor:default;
+}
+
+.voice-clone-add {
+  justify-self:start;
+  color:var(--green);
+}
+
+.voice-clone-reference,.voice-clone-editor,.voice-clone-confirm {
+  display:grid;
+  gap:8px;
+  min-width:0;
+}
+
+.voice-clone-reference audio {
+  display:block;
+  width:100%;
+  height:36px;
+}
+
+.voice-clone-editor {
+  gap:9px;
+  padding:8px 0 2px;
+}
+
+.voice-clone-field {
+  display:grid;
+  gap:5px;
+  min-width:0;
+  font-size:12px;
+  color:#3a5147;
+}
+
+.voice-clone-picker {
+  position:relative;
+  justify-self:start;
+  cursor:pointer;
+}
+
+.voice-clone-picker input {
+  position:absolute;
+  width:1px;
+  height:1px;
+  padding:0;
+  clip-path:inset(50%);
+  overflow:hidden;
+}
+
+.voice-clone-picker:hover .button {
+  background:#f3f6f2;
+}
+
+.voice-clone-picker:has(input:focus-visible) .button {
+  outline:2px solid var(--focus-ring);
+  outline-offset:2px;
+}
+
+.voice-clone-picker:has(input:disabled) {
+  opacity:.5;
+  cursor:not-allowed;
+}
+
+.voice-clone-editor .voice-clone-hint {
+  margin-top:-4px;
+}
+
+.voice-clone-actions {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:4px 14px;
+}
+
+.voice-clone-confirm {
+  padding:8px 9px;
+  border:1px solid var(--border);
+  border-radius:7px;
+}
+
+.voice-clone-error,.voice-clone-panel .voice-clone-delete,.voice-clone-panel .voice-clone-delete:hover {
+  color:#9a343b;
+}
+
+.voice-clone-panel :is(audio, input, select, textarea):focus-visible {
+  outline:2px solid var(--focus-ring);
+  outline-offset:2px;
+}
+
+@media (max-width:650px), (any-pointer:coarse) {
+  .voice-clone-panel :is(select, button, audio, .voice-clone-picker .button) {
+    min-height:44px;
+  }
+}
