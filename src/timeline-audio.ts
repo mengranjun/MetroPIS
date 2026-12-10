@@ -1,8 +1,9 @@
 /** 将连续报站的分段音源拼成一条可供预览和导出共用的立体声轨。 */
 import { renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
-import { buildMessageParts } from './data';
+import { buildMessageParts, getPreset, getSpeechTransferParts, getTerminalEnglish, isTerminalAnnouncement } from './data';
 import type { StudioState } from './model';
-import { getTimelineDuration, getTimelineScene, MAX_TIMELINE_SECONDS, type TimelineSegment } from './timeline';
+import { getScenePronunciation } from './ai-speech';
+import { getTimelineDuration, getTimelineScene, MAX_TIMELINE_SECONDS, scheduleTimeline, type TimelineSegment } from './timeline';
 
 const RATE = 24_000;
 const BYTES_PER_FRAME = 4; // 16-bit PCM × 2 channels
@@ -10,8 +11,12 @@ const HEADER_BYTES = 44;
 
 export function getSceneAudioContext(state: StudioState): AudioQueueContext {
   const parts = buildMessageParts(state);
+  const pronunciation = getScenePronunciation(state);
   return {
-    phase: state.phase, station: state.nextStation, stationEn: state.nextStationEn,
+    phase: state.phase, lineId: getPreset(state.presetId).line, station: state.nextStation, stationEn: state.nextStationEn,
+    terminal: state.terminal || state.direction, terminalEn: getTerminalEnglish(state), doorSide: state.doorSide,
+    isTerminal: !state.serviceHold && isTerminalAnnouncement(state), transfer: getSpeechTransferParts(state),
+    ...(pronunciation ? { pronunciation } : {}),
     messageZh: parts.chinese, messageEn: parts.english,
   };
 }
@@ -54,32 +59,49 @@ async function decode(context: AudioContext, file: File, signal?: AbortSignal) {
   }
 }
 
+type TimelineSource = {
+  audioFile: File | null;
+  library: AudioLibraryState | null;
+  segmentFiles?: readonly (File | null)[];
+};
+type TimingOptions = { visualSeconds: readonly number[]; cooldown: number };
+
 export async function prepareTimelineAudio(
-  state: StudioState, segments: readonly TimelineSegment[],
-  { audioFile, library, segmentFiles }: {
-    audioFile: File | null; library: AudioLibraryState | null; segmentFiles?: readonly (File | null)[];
-  },
+  state: StudioState, segments: readonly TimelineSegment[], source: TimelineSource,
   signal?: AbortSignal, onProgress?: (message: string) => void,
 ): Promise<File | null> {
+  return (await renderTimelineAudio(state, segments, source, undefined, signal, onProgress)).file;
+}
+
+export function prepareTimelinePlayback(
+  state: StudioState, segments: readonly TimelineSegment[], source: TimelineSource, timing: TimingOptions,
+  signal?: AbortSignal, onProgress?: (message: string) => void,
+) {
+  return renderTimelineAudio(state, segments, source, timing, signal, onProgress);
+}
+
+async function renderTimelineAudio(
+  state: StudioState, segments: readonly TimelineSegment[], { audioFile, library, segmentFiles }: TimelineSource,
+  timing?: TimingOptions, signal?: AbortSignal, onProgress?: (message: string) => void,
+) {
   signal?.throwIfAborted();
-  if (!audioFile && !library && !segmentFiles?.some(Boolean)) return null;
-  const duration = getTimelineDuration(segments);
-  if (!Number.isFinite(duration) || duration > MAX_TIMELINE_SECONDS ||
+  const silentSchedule = scheduleTimeline(segments, timing?.visualSeconds ?? [], [], timing?.cooldown ?? 0);
+  let plannedSeconds = getTimelineDuration(silentSchedule.segments);
+  const limitError = () => new Error('连续报站超过 20 分钟。请缩短区间或冷却时间，或提高 LED 滚动速度。');
+  if (!Number.isFinite(plannedSeconds) || plannedSeconds > MAX_TIMELINE_SECONDS ||
       segments.some(segment => !Number.isFinite(segment.duration) || segment.duration <= 0))
-    throw new Error('连续报站音轨时长无效或超过上限。');
-  const frames = Math.round(duration * RATE);
-  let output: DataView<ArrayBuffer> | undefined;
+    throw limitError();
+  if (!audioFile && !library && !segmentFiles?.some(Boolean)) return { file: null, schedule: silentSchedule };
   let decoder: AudioContext | undefined;
   let direct: AudioBuffer | undefined;
   const recent = new Map<string, AudioBuffer>();
-  let elapsed = 0, framesSinceYield = 0;
+  const decodedFiles = new WeakMap<File, AudioBuffer>();
+  const clips: Array<AudioBuffer | undefined> = [];
+  const clipSeconds: number[] = [];
+  const volumes: number[] = [];
   try {
     for (const [index, segment] of segments.entries()) {
       signal?.throwIfAborted();
-      // 对累计时间取整，避免逐段舍入造成声画逐渐错位。
-      const start = Math.round(elapsed * RATE);
-      elapsed += segment.duration;
-      const end = Math.min(frames, Math.round(elapsed * RATE));
       const scene = getTimelineScene(state, segment);
       if (!scene.sound || !scene.volume) continue;
       const segmentFile = segmentFiles?.[index];
@@ -92,7 +114,8 @@ export async function prepareTimelineAudio(
       decoder ??= new AudioContext({ sampleRate: RATE });
       let buffer: AudioBuffer;
       if (segmentFile) {
-        buffer = await decode(decoder, segmentFile, signal);
+        buffer = decodedFiles.get(segmentFile) ?? await decode(decoder, segmentFile, signal);
+        decodedFiles.set(segmentFile, buffer);
       } else if (library && selected) {
         // 纯录音只依赖所选队列项。替代语音还依赖站名和报站文案。
         const key = JSON.stringify(selected.some(item => item.mismatch === 'speak') ? context : selected.map(item => item.id));
@@ -111,14 +134,34 @@ export async function prepareTimelineAudio(
         buffer = direct;
       }
       signal?.throwIfAborted();
-      output ??= stereoWav(frames);
+      clips[index] = buffer;
+      clipSeconds[index] = buffer.length / RATE;
+      volumes[index] = scene.volume;
+      if (timing) {
+        plannedSeconds += Math.max(0, clipSeconds[index] - silentSchedule.contentSeconds[index]);
+        if (plannedSeconds > MAX_TIMELINE_SECONDS + 1e-9) throw limitError();
+      }
+    }
+    const schedule = timing ? scheduleTimeline(segments, timing.visualSeconds, clipSeconds, timing.cooldown) : silentSchedule;
+    if (!clips.some(Boolean)) return { file: null, schedule };
+    const frames = Math.round(getTimelineDuration(schedule.segments) * RATE);
+    const output = stereoWav(frames);
+    let elapsed = 0, framesSinceYield = 0;
+    for (const [index, segment] of schedule.segments.entries()) {
+      signal?.throwIfAborted();
+      // 对累计时间取整，避免逐段舍入造成声画逐渐错位。
+      const start = Math.round(elapsed * RATE);
+      elapsed += segment.duration;
+      const end = Math.min(frames, Math.round(elapsed * RATE));
+      const buffer = clips[index];
+      if (!buffer) continue;
       const left = buffer.getChannelData(0);
       const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
       const count = Math.min(buffer.length, end - start);
       for (let i = 0; i < count; i++) {
         const offset = HEADER_BYTES + (start + i) * BYTES_PER_FRAME;
-        output.setInt16(offset, pcm(left[i] * scene.volume), true);
-        output.setInt16(offset + 2, pcm(right[i] * scene.volume), true);
+        output.setInt16(offset, pcm(left[i] * volumes[index]), true);
+        output.setInt16(offset + 2, pcm(right[i] * volumes[index]), true);
         if (++framesSinceYield >= RATE * 20) {
           framesSinceYield = 0;
           await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -126,7 +169,7 @@ export async function prepareTimelineAudio(
         }
       }
     }
-    return output ? new File([output.buffer], 'PIS-连续报站.wav', { type: 'audio/wav' }) : null;
+    return { file: new File([output.buffer], 'PIS-连续报站.wav', { type: 'audio/wav' }), schedule };
   } finally {
     if (decoder && decoder.state !== 'closed') await decoder.close().catch(() => undefined);
   }

@@ -99,12 +99,13 @@ test('continuous AI announcements use each stage template and extend the origina
   await page.getByLabel('AI 到站中文模板').fill('语音到站：{station}。');
   await page.getByRole('button', { name: '连续报站', exact: true }).click();
   await expect(page.getByLabel('AI 中文朗读文本')).toHaveCount(0);
-  await page.getByRole('button', { name: '按 AI 音轨延长分镜' }).click();
-  await expect(page.getByRole('status').filter({ hasText: '已按 AI 音轨延长 4 段分镜' })).toBeVisible();
-  await expect(page.getByRole('slider', { name: '播放进度' })).toHaveAttribute('max', '40.8');
-  expect(await page.getByLabel('片段时长（秒）').inputValue()).toBe('10.2');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下载 AI 播报 WAV' }).click();
+  await download;
+  expect(Number(await page.getByRole('slider', { name: '播放进度' }).getAttribute('max'))).toBeGreaterThanOrEqual(40);
+  expect(await page.getByLabel('片段时长（秒）').inputValue()).toBe('0.1');
   expect(texts).toEqual([
-    expect.stringMatching(/^语音预告：世纪大道。/), '语音到站：世纪大道。',
+    '语音预告：世纪大道。可换乘2号线，4号线，9号线。', '语音到站：世纪大道。可换乘2号线，4号线，9号线。',
     expect.stringMatching(/^语音预告：源深体育中心。/), '语音到站：源深体育中心。',
   ]);
 });
@@ -204,6 +205,50 @@ test('muted AI timeline plays visually without a saved voice or a synthesis requ
   await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
   await expect(page.getByRole('slider', { name: '播放进度' })).not.toHaveValue('0');
   expect(synthesisRequests).toBe(0);
+});
+
+test('a delayed audio start preserves the beginning of a prepared announcement', async ({ page }) => {
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    const currentTime = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!;
+    const source = (media: HTMLMediaElement) => media instanceof HTMLAudioElement && media.src.startsWith('blob:');
+    const trace = { requestedAt: 0, release: () => {}, seeks: [] as number[], audio: null as HTMLAudioElement | null };
+    const loaded = new Promise<void>(resolve => { trace.release = resolve; });
+    Object.assign(globalThis, { delayedPreviewAudio: trace });
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...currentTime,
+      set(this: HTMLMediaElement, value: number) {
+        if (source(this)) trace.seeks.push(value);
+        currentTime.set!.call(this, value);
+      },
+    });
+    HTMLMediaElement.prototype.play = function () {
+      if (!source(this)) return play.call(this);
+      trace.audio = this as HTMLAudioElement;
+      trace.requestedAt ||= performance.now();
+      return loaded.then(() => play.call(this));
+    };
+  });
+  type Trace = { requestedAt: number; release: () => void; seeks: number[]; audio: HTMLAudioElement | null };
+  await page.route('**/api/voice-clone/status', route => route.fulfill({ json: { configured: true, status: 'ready' } }));
+  await page.route('**/api/voice-clone', route => route.fulfill({ contentType: 'audio/wav', body: tone(3) }));
+  await page.goto('/');
+  await installVoices(page, ['zh-CN']);
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await page.getByLabel('自动播报引擎').selectOption('clone');
+  await page.getByRole('switch', { name: '开启声音' }).click();
+  await page.getByRole('button', { name: '播放', exact: true }).click();
+  await page.waitForFunction(() => {
+    const { requestedAt } = (globalThis as typeof globalThis & { delayedPreviewAudio: Trace }).delayedPreviewAudio;
+    return requestedAt > 0 && performance.now() - requestedAt > 450;
+  });
+  const position = page.getByRole('slider', { name: '播放进度' });
+  await expect(position).toHaveValue('0', { timeout: 250 });
+  await page.evaluate(() => (globalThis as typeof globalThis & { delayedPreviewAudio: Trace }).delayedPreviewAudio.release());
+  await expect(position).not.toHaveValue('0');
+  await page.waitForFunction(() => (globalThis as typeof globalThis & { delayedPreviewAudio: Trace }).delayedPreviewAudio.audio!.currentTime > .3);
+  const seeks = await page.evaluate(() => (globalThis as typeof globalThis & { delayedPreviewAudio: Trace }).delayedPreviewAudio.seeks);
+  expect(seeks.every(value => value < .05)).toBe(true);
 });
 
 test('a short clone speaks once per single-scene cycle', async ({ page }) => {

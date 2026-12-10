@@ -10,12 +10,17 @@ import './timeline.css';
 type EditorProps = {
   state: StudioState;
   segments: TimelineSegment[];
+  playbackSegments: readonly TimelineSegment[];
   activeIndex: number;
+  playing?: boolean;
+  cooldown: number;
+  onCooldownChange: (seconds: number) => void;
   onChange: (segments: TimelineSegment[]) => void;
   onSeek: (seconds: number) => void;
 };
 
 const phases = { next: '下一站', arriving: '到站' };
+const durationFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
 
 function RouteRange({ state, route, onGenerate }: {
   state: StudioState;
@@ -45,16 +50,18 @@ function RouteRange({ state, route, onGenerate }: {
   </div>;
 }
 
-function NumberField({ label, value, min, max, onChange, onClear }: {
+function NumberField({ label, value, min, max, onChange, onClear, describedBy }: {
   label: string;
   value?: number;
   min: number;
   max: number;
   onChange: (value: number) => void;
   onClear?: () => void;
+  describedBy?: string;
 }) {
   const [draft, setDraft] = useState<string>();
-  return <input type="number" aria-label={label} value={draft ?? value ?? ''} placeholder={onClear ? '跟随全局' : undefined}
+  return <input type="number" aria-label={label} aria-describedby={describedBy}
+    value={draft ?? value ?? ''} placeholder={onClear ? '跟随全局' : undefined}
     inputMode="decimal" step="any" min={min} max={max} required={!onClear} onChange={e => {
       const input = e.currentTarget;
       setDraft(input.value);
@@ -65,15 +72,32 @@ function NumberField({ label, value, min, max, onChange, onClear }: {
     }} onBlur={() => setDraft(undefined)} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}/>;
 }
 
-export function TimelineEditor({ state, segments, activeIndex, onChange, onSeek }: EditorProps) {
+export function TimelineEditor({
+  state, segments, playbackSegments, activeIndex, playing = false, cooldown, onCooldownChange, onChange, onSeek,
+}: EditorProps) {
   const route = getOrderedRouteStations(state);
-  const [selectedId, setSelectedId] = useState(segments[activeIndex]?.id ?? segments[0]?.id);
+  const playbackMatches = playbackSegments.length === segments.length &&
+    playbackSegments.every((item, index) => item.id === segments[index].id);
+  const effectiveSegments = playbackMatches ? playbackSegments : segments;
+  const activeId = effectiveSegments[activeIndex]?.id;
+  const [selectedId, setSelectedId] = useState(activeId ?? segments[0]?.id);
   const index = Math.max(0, segments.findIndex(s => s.id === selectedId));
   const segment = segments[index];
-  const total = getTimelineDuration(segments);
-  const remaining = Number((MAX_TIMELINE_SECONDS - total).toFixed(9));
+  const total = getTimelineDuration(effectiveSegments);
+  const remaining = Number((MAX_TIMELINE_SECONDS - getTimelineDuration(segments)).toFixed(9));
   const canAdd = segments.length < MAX_TIMELINE_SEGMENTS && remaining >= 0.1;
   const rail = useRef<HTMLDivElement>(null);
+  const pendingSeek = useRef<{ segments: TimelineSegment[]; index: number } | null>(null);
+  useEffect(() => {
+    if (!playing && activeId && !pendingSeek.current) setSelectedId(activeId);
+  }, [activeId, playing]);
+  useEffect(() => {
+    const pending = pendingSeek.current;
+    if (!playbackMatches || pending?.segments !== segments) return;
+    // Reordering or inserting a clip changes its effective start time.
+    pendingSeek.current = null;
+    onSeek(getTimelineDuration(effectiveSegments.slice(0, pending.index)));
+  }, [effectiveSegments, onSeek, playbackMatches, segments]);
   useEffect(() => {
     const container = rail.current;
     const button = container?.children[index] as HTMLElement | undefined;
@@ -85,8 +109,13 @@ export function TimelineEditor({ state, segments, activeIndex, onChange, onSeek 
 
   function select(next: TimelineSegment[], position: number) {
     setSelectedId(next[position]?.id);
-    if (next !== segments) onChange(next);
-    onSeek(getTimelineDuration(next.slice(0, position)));
+    if (next === segments) {
+      pendingSeek.current = null;
+      onSeek(getTimelineDuration(effectiveSegments.slice(0, position)));
+    } else {
+      pendingSeek.current = { segments: next, index: position };
+      onChange(next);
+    }
   }
 
   function edit(patch: Partial<TimelineSegment>) {
@@ -104,7 +133,7 @@ export function TimelineEditor({ state, segments, activeIndex, onChange, onSeek 
     const next = [...segments];
     const position = copy ? index + 1 : next.length;
     const source = copy ? segment : {
-      station: state.nextStation, stationEn: state.nextStationEn, phase: state.phase, duration: Math.min(state.duration, remaining),
+      station: state.nextStation, stationEn: state.nextStationEn, phase: state.phase, duration: 0.1,
     };
     next.splice(position, 0, { ...source, id: newSegmentId() });
     select(next, position);
@@ -113,18 +142,24 @@ export function TimelineEditor({ state, segments, activeIndex, onChange, onSeek 
   return <section id="timeline-editor" tabIndex={-1} className="tl-editor" aria-label="连续报站分镜">
     <div className="tl-header">
       <h2><ListVideo size={18}/>连续报站分镜</h2>
-      <span>{segments.length} 段 · 共 {total} 秒</span>
+      <span>{segments.length} 段 · 播放共 {durationFormat.format(total)} 秒</span>
       <button className="button secondary" disabled={!canAdd} onClick={() => insert(false)}><Plus size={15}/>添加片段</button>
     </div>
     <RouteRange key={route.map(s => s.zh).join('|')} state={state} route={route} onGenerate={next => {
       if (next.length && (!segments.length || window.confirm('生成新分镜将替换当前全部片段，是否继续？'))) select(next, 0);
     }}/>
-    <p className="tl-hint">按行车方向生成，每站含下一站和到站两段。{!canAdd && '已达上限，最多 240 段、1200 秒。'}</p>
+    <p className="tl-hint">按行车方向生成，每站含下一站和到站两段。{!canAdd && '最多 240 段，各段最短播放时长合计最多 1200 秒。'}</p>
+    <div className="tl-cooldown">
+      <label>切换冷却（秒）<NumberField label="切换冷却（秒）" min={0} max={MAX_TIMELINE_SECONDS}
+        value={cooldown} onChange={onCooldownChange} describedBy="timeline-cooldown-help"/></label>
+      <p id="timeline-cooldown-help" className="tl-hint">达到最短时长、LED 滚完一遍且播报结束后进入冷却。冷却期间 LED 继续滚动，声音保持静音。</p>
+    </div>
     {!segment ? <p role="status">暂无片段。选择区间生成分镜，或从当前场景添加片段。</p> : <>
       <div ref={rail} className="tl-rail" role="group" aria-label="片段预览">
         {segments.map((s, i) => <button key={s.id} aria-pressed={i === index} aria-current={i === activeIndex ? 'step' : undefined}
+          aria-description={`实际播放 ${durationFormat.format(effectiveSegments[i].duration)} 秒`}
           aria-label={`预览第 ${i + 1} 段 ${s.station || '自定义车站'} ${phases[s.phase]}`} onClick={() => select(segments, i)}>
-          <span>{String(i + 1).padStart(2, '0')} · {phases[s.phase]}<small>{s.duration}s</small></span>
+          <span>{String(i + 1).padStart(2, '0')} · {phases[s.phase]}<small>{durationFormat.format(effectiveSegments[i].duration)}s</small></span>
           <strong>{s.station || '自定义车站'}</strong>
         </button>)}
       </div>
@@ -142,13 +177,15 @@ export function TimelineEditor({ state, segments, activeIndex, onChange, onSeek 
         <label>站名<input aria-label="片段站名" list="tl-stations" value={segment.station} maxLength={100} onChange={e => {
           const station = e.target.value;
           const match = route.find(s => s.zh === station.trim());
-          edit({ station, stationEn: match?.en ?? segment.stationEn });
+          const oldStation = route.find(s => s.zh === segment.station.trim());
+          const previousEnglishWasAutomatic = oldStation && segment.stationEn.trim() === oldStation.en;
+          edit({ station, stationEn: match?.en ?? (previousEnglishWasAutomatic ? '' : segment.stationEn) });
         }}/></label>
         <label>英文站名<input aria-label="片段英文站名" value={segment.stationEn} maxLength={160} onChange={e => edit({ stationEn: e.target.value })}/></label>
         <label>报站阶段<select aria-label="片段阶段" value={segment.phase} onChange={e => edit({ phase: e.target.value as TimelineSegment['phase'] })}>
           <option value="next">下一站</option><option value="arriving">到站</option>
         </select></label>
-        <label>时长（秒）<NumberField label="片段时长（秒）" value={segment.duration} min={0.1}
+        <label>最短播放时长（秒）<NumberField label="片段时长（秒）" value={segment.duration} min={0.1}
           max={Number((remaining + segment.duration).toFixed(9))} onChange={duration => edit({ duration })}/></label>
         <label>开门方向<select aria-label="片段开门方向" value={segment.doorSide ?? ''} onChange={e => edit({ doorSide: e.target.value as TimelineSegment['doorSide'] || undefined })}>
           <option value="">跟随全局</option><option value="left">左侧</option><option value="right">右侧</option>

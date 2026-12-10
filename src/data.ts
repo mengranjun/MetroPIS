@@ -8,6 +8,7 @@ import { TRAIN_NICKNAMES } from './nicknames';
 import { DISPLAY_PROFILES } from './display-profiles';
 import { getService16AnnouncementPrefix, getService16Stations } from './service16';
 import { DIRECTIONAL_TRANSFER_STATION, usesExitTransfer } from './exit-transfers';
+import { parsePronunciations } from './station-pronunciation';
 
 const stations = (items: string): Station[] => items.split('|').map(item => {
   const [zh, en, transfers] = item.split('~');
@@ -134,6 +135,7 @@ export const SERVICE_HOLD_MESSAGE = {
   english: 'Attention please. The train will be stationary here for a short time. Please be patient. Thank you.',
 } as const;
 export const DEFAULT_STATE: StudioState = {
+  timelineCooldownSeconds: undefined,
   version: 1, presetId: '06C02', displayPresetId: undefined, nextStation: '世纪大道', nextStationEn: 'Century Avenue',
   direction: '港城路', terminal: '港城路', terminalEn: '', terminalFollowsDirection: undefined, doorSide: 'right',
   arrowPosition: 'right', arrowMode: 'auto', arrowOnDuration: 1.5, arrowOffDuration: 1.5,
@@ -195,12 +197,21 @@ export function isTerminalArrival(state:StudioState):boolean {
   return state.phase==='arriving' && isTerminalAnnouncement(state);
 }
 
+function parseCustomTransferLines(text: string): string[] {
+  // Keep spaces inside a line name together before splitting space-separated entries.
+  const normalized = text.normalize('NFKC').replace(/\bline\s+(?=\d)/gi, 'Line').replace(/(\d)\s*号\s*线/g, '$1号线');
+  return normalized.split(/[,、;\s]+/).flatMap(part => {
+    const match = /^(?:line(\d+)|(\d+)(?:号线)?)$/i.exec(part);
+    return match ? [match[1] ?? match[2]] : [];
+  });
+}
+
 export function getTransferLines(state:StudioState):string[] {
   if(state.transferMode==='off')return [];
   // Stay on the selected physical route: equal station names on other lines
   // (for example 浦电路) do not establish an interchange.
   const raw=state.transferMode==='custom'
-    ? (state.transferLines??'').split(/[,，、;；\s]+/)
+    ? parseCustomTransferLines(state.transferLines ?? '')
     : getPhysicalRouteStations(state).filter(station=>station.zh===state.nextStation.trim()).flatMap(station=>station.transfers??[]);
   const ownLine=getPreset(state.presetId).line;
   const known=new Set(LINES.map(line=>line.id));
@@ -234,13 +245,20 @@ export function getExitTransferLines(state: StudioState): string[] {
 }
 
 function formatEnglishLines(lines: readonly string[]): string {
-  const names = lines.map(id => `Line ${id}`);
+  return formatEnglishList(lines.map(id => `Line ${id}`));
+}
+
+function formatEnglishList(names: readonly string[]): string {
   return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);
 }
 
 /** Use the historical ticket wording requested for the simulated announcement. */
 export function buildExitTransferAnnouncement(state: StudioState, lines = getExitTransferLines(state)): AnnouncementParts {
-  if (state.phase !== 'next' || !lines.length) return { chinese: '', english: '' };
+  return state.phase === 'next' ? formatExitTransferAnnouncement(state, lines) : { chinese: '', english: '' };
+}
+
+function formatExitTransferAnnouncement(state: StudioState, lines: readonly string[]): AnnouncementParts {
+  if (!lines.length) return { chinese: '', english: '' };
   const directional = state.nextStation.trim() === DIRECTIONAL_TRANSFER_STATION;
   const stationGuideZh = directional ? '本站部分方向可站内换乘，请留意站内指引。' : '';
   const stationGuideEn = directional ? 'In-station transfer is available in some directions. Please follow the signs. ' : '';
@@ -250,29 +268,53 @@ export function buildExitTransferAnnouncement(state: StudioState, lines = getExi
   };
 }
 
-function getTransferAnnouncement(state: StudioState, lines: readonly string[]): AnnouncementParts {
-  if (state.phase !== 'next') return { chinese: '', english: '' };
-  const maglev=hasMaglevTransfer(state);
+function getTransferAnnouncement(lines: readonly string[], maglev: boolean): AnnouncementParts {
   const chinese=`${lines.length?`可换乘${lines.map(id=>`${id}号线`).join('，')}。`:''}${maglev?'可转乘磁浮线。':''}`;
   const english=`${lines.length?`You can transfer to ${formatEnglishLines(lines)}.`:''}${maglev?`${lines.length?' ':''}You can transfer to the Maglev.`:''}`;
   return { chinese, english };
 }
 
+function transferBeforeDoor(preset: TrainPreset): boolean {
+  return ['14', '15', '18'].includes(preset.line);
+}
+
+/** Speech cues describe the selected station during both its approach and its arrival. */
+export function getSpeechTransferParts(state: StudioState) {
+  const blank = { chinese: '', english: '' };
+  if (state.serviceHold || state.transferMode === 'off') return { afterPrefix: blank, full: blank, beforeDoor: false };
+  const { inStation, exit } = categorizeTransfers(state);
+  const maglev = hasMaglevTransfer(state);
+  const ordinary = getTransferAnnouncement(inStation, maglev);
+  const exitNotice = formatExitTransferAnnouncement(state, exit);
+  const full = { chinese: ordinary.chinese + exitNotice.chinese, english: [ordinary.english, exitNotice.english].filter(Boolean).join(' ') };
+  // A generic transfer recording cannot introduce exit-only interchanges. Use the full exit notice for those.
+  if (!inStation.length && !maglev) return { afterPrefix: blank, full, beforeDoor: false };
+  const zh = [...inStation.map(id => `${id}号线`), ...(maglev ? ['磁浮线'] : [])].join('，');
+  const en = formatEnglishList([...inStation.map(id => `Line ${id}`), ...(maglev ? ['the Maglev'] : [])]);
+  return { afterPrefix: {
+    chinese: exitNotice.chinese ? zh + '。' + exitNotice.chinese : zh,
+    english: exitNotice.english ? en + '. ' + exitNotice.english : en,
+  }, full, beforeDoor: transferBeforeDoor(getPreset(state.presetId)) };
+}
+
 /** Expand placeholders on the operating line, then insert automatic interchange text where needed. */
-function renderAnnouncement(templates: AnnouncementParts, state: StudioState): AnnouncementParts {
-  const transfers = state.phase === 'next' ? categorizeTransfers(state) : { inStation: [], exit: [] };
-  const transfer = getTransferAnnouncement(state, transfers.inStation);
-  const exit = buildExitTransferAnnouncement(state, transfers.exit);
+export type SpokenNames = Partial<Record<'station'|'stationEn'|'terminal'|'terminalEn', string>> & {
+  serviceStop?: (station: string) => string;
+};
+function renderAnnouncement(templates: AnnouncementParts, state: StudioState, includeTransfers: boolean, names?: SpokenNames): AnnouncementParts {
+  const transfers = includeTransfers ? categorizeTransfers(state) : { inStation: [], exit: [] };
+  const transfer = getTransferAnnouncement(transfers.inStation, includeTransfers && hasMaglevTransfer(state));
+  const exit = formatExitTransferAnnouncement(state, transfers.exit);
   const preset = getPreset(state.presetId);
   const values = {
-    terminal: state.terminal || state.direction,
-    get terminalEn() { return getTerminalEnglish(state); },
-    station: state.nextStation || '自定义车站',
-    stationEn: state.nextStationEn || 'Custom station',
+    terminal: names?.terminal ?? (state.terminal || state.direction),
+    get terminalEn() { return names?.terminalEn ?? getTerminalEnglish(state); },
+    station: names?.station || state.nextStation || '自定义车站',
+    stationEn: names?.stationEn || state.nextStationEn || 'Custom station',
     door: state.doorSide === 'right' ? '右' : '左',
     doorEn: state.doorSide,
     get ring() { return preset.line === '4' ? getRingDirection(state) : ''; },
-    get servicePrefix() { return preset.line === '16' ? getService16AnnouncementPrefix(state, getOrderedRouteStations(state)) : ''; },
+    get servicePrefix() { return preset.line === '16' ? getService16AnnouncementPrefix(state, getOrderedRouteStations(state), names?.serviceStop) : ''; },
     transfer: transfer.chinese + exit.chinese,
     transferEn: [transfer.english, exit.english].filter(Boolean).join(' '),
   };
@@ -282,7 +324,7 @@ function renderAnnouncement(templates: AnnouncementParts, state: StudioState): A
     : '';
   const chinese = substitute(templates.chinese);
   const english = substitute(templates.english);
-  const beforeDoor = ['14', '15', '18'].includes(preset.line);
+  const beforeDoor = transferBeforeDoor(preset);
   const doorZh = `开${values.door}边门。`;
   const doorEn = `Doors will open on the ${values.doorEn}.`;
   const separator = english.includes('.Doors will') ? '' : ' ';
@@ -329,22 +371,23 @@ export function getOrdinaryAnnouncementTemplates(state: StudioState): Required<O
   return defaults;
 }
 
-export function buildMessageParts(state: StudioState): AnnouncementParts {
+export function buildMessageParts(state: StudioState, target: 'display' | 'speech' = 'display', names?: SpokenNames): AnnouncementParts {
   if (state.serviceHold) return SERVICE_HOLD_MESSAGE;
   if (state.customMessage.trim()) return { chinese: state.customMessage, english: '' };
+  const includeTransfers = state.phase === 'next' || target === 'speech';
   if (isTerminalAnnouncement(state)) {
     if (state.phase === 'arriving') {
       return renderAnnouncement({
         chinese: state.terminalArrivalZh ?? TERMINAL_ARRIVAL_DEFAULTS.chinese,
         english: state.terminalArrivalEn ?? TERMINAL_ARRIVAL_DEFAULTS.english,
-      }, state);
+      }, state, includeTransfers, names);
     }
     let chinese = state.terminalNextZh ?? TERMINAL_NEXT_DEFAULTS.chinese;
     if (getPreset(state.presetId).line === '16' && chinese === TERMINAL_NEXT_DEFAULTS.chinese) {
       if (state.serviceMode16 === 'direct') chinese = '{servicePrefix}下一站终点站{station}。开{door}边门。';
       if (state.serviceMode16 === 'express') chinese = '{servicePrefix}下一站终点站{station}，开{door}边门。';
     }
-    return renderAnnouncement({ chinese, english: state.terminalNextEn ?? TERMINAL_NEXT_DEFAULTS.english }, state);
+    return renderAnnouncement({ chinese, english: state.terminalNextEn ?? TERMINAL_NEXT_DEFAULTS.english }, state, includeTransfers, names);
   }
   const defaults = getOrdinaryAnnouncementTemplates(state);
   const chosen = state.ordinaryTemplates?.[state.presetId];
@@ -353,7 +396,7 @@ export function buildMessageParts(state: StudioState): AnnouncementParts {
   return renderAnnouncement({
     chinese: chosen?.[zhKey] ?? defaults[zhKey],
     english: chosen?.[enKey] ?? defaults[enKey],
-  }, state);
+  }, state, includeTransfers, names);
 }
 
 export function buildMessage(state: StudioState): string {
@@ -529,6 +572,9 @@ export function parseProject(json: string): StudioState {
     if (typeof s[key] !== 'number' || !Number.isFinite(s[key]) || (s[key] as number) < min || (s[key] as number) > max) throw new Error(`项目的 ${key} 数值超出范围。`);
   }
   if (!Number.isInteger(s.gap) || typeof s.sound !== 'boolean' || typeof s.loop !== 'boolean' || !['left','right'].includes(s.doorSide as string) || !['left','right','both','hidden','none'].includes(s.arrowPosition as string) || !['next','arriving'].includes(s.phase as string)) throw new Error('项目的播放或开门设置无效。');
+  const timelineCooldown = s.timelineCooldownSeconds;
+  if (timelineCooldown !== undefined && (typeof timelineCooldown !== 'number' || !Number.isFinite(timelineCooldown) ||
+      timelineCooldown < 0 || timelineCooldown > 1200)) throw new Error('项目的连续报站冷却时长无效。');
   for (const key of ['tvSpeed', 'backToBackSpeed']) {
     const speed = s[key];
     if (speed !== undefined && (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 1 || speed > 800))
@@ -602,6 +648,7 @@ export function parseProject(json: string): StudioState {
   }
   if (s.ordinaryTemplates !== undefined) read.ordinaryTemplates = parseAnnouncementTemplates(s.ordinaryTemplates, '普通报站模板');
   if (s.aiSpeechText !== undefined) read.aiSpeechText = parseAnnouncementFields(s.aiSpeechText, 'AI 播报文案');
+  if (s.pronunciations !== undefined) read.pronunciations = parsePronunciations(s.pronunciations);
   if (s.aiSpeechTemplates !== undefined) read.aiSpeechTemplates = parseAnnouncementTemplates(s.aiSpeechTemplates, 'AI 普通报站模板');
   if (s.tvSpeed === undefined) read.tvSpeed = read.speed;
   if (s.backToBackSpeed === undefined) read.backToBackSpeed = read.speed;

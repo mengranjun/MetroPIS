@@ -48,6 +48,29 @@ async function addProfile(section: Locator, language: '中文' | '英语', name:
   return selector;
 }
 
+test('leaving the sound tab parks the draft with its recording until it is resumed or discarded', async ({ page }) => {
+  await page.goto('/');
+  const section = (await openVoiceProfiles(page)).getByRole('group', { name: '中文音色' });
+  await section.getByRole('button', { name: '添加中文音色' }).click();
+  await section.getByLabel('音色名称').fill('待比较音色');
+  await section.getByLabel('参考录音').setInputFiles(referenceAudio('draft.wav', 4, 24000, 1));
+  await section.getByLabel('参考原文').fill('下一站世纪大道。');
+  await expect(section.locator('audio')).toBeVisible();
+  await page.getByRole('tab', { name: '动画', exact: true }).click();
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await expect(section.getByText('未保存的中文音色 · 待比较音色')).toBeVisible();
+  await section.getByRole('button', { name: '继续填写' }).click();
+  await expect(section.getByLabel('音色名称')).toHaveValue('待比较音色');
+  await expect(section.getByLabel('参考原文')).toHaveValue('下一站世纪大道。');
+  await expect(section.locator('audio')).toBeVisible();
+  await page.getByRole('tab', { name: '线路车型' }).click();
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await section.getByRole('button', { name: '放弃草稿' }).click();
+  await section.getByRole('button', { name: '添加中文音色' }).click();
+  await expect(section.getByLabel('参考原文')).toHaveValue('');
+  await expect(section.locator('audio')).toHaveCount(0);
+});
+
 test('stores separate reusable reference audio, transcripts, and selections in the browser', async ({ page }) => {
   await page.goto('/');
   const panel = await openVoiceProfiles(page);

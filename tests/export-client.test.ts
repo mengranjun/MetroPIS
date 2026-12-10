@@ -234,7 +234,10 @@ describe('browser export lifecycle', () => {
     expect(progress.mock.calls.every((call) => call[0] >= 0 && call[0] <= 1)).toBe(true);
   });
 
-  it('mixes imported audio at the chosen volume without connecting speakers', async () => {
+  it.each([
+    { loopAudio: undefined, expectedLoop: true },
+    { loopAudio: false, expectedLoop: false },
+  ])('mixes audio at the chosen volume and honors loopAudio=$loopAudio', async ({ loopAudio, expectedLoop }) => {
     const audioTrack = { stop: vi.fn() };
     const tracks = [track];
     const addTrack = vi.fn((added) => tracks.push(added));
@@ -256,9 +259,13 @@ describe('browser export lifecycle', () => {
       close = vi.fn(() => { this.state = 'closed'; return Promise.resolve(); });
     });
     const imported = new File(['audio'], 'recording.wav', { type: 'audio/wav' });
-    const exporting = exportVideo({ state: { ...state, sound: true, volume: 0.3 }, scope: 'all', audioFile: imported, onProgress() {} });
+    const exporting = exportVideo({
+      state: { ...state, sound: true, volume: 0.3, loop: true }, scope: 'all',
+      audioFile: imported, loopAudio, onProgress() {},
+    });
     await vi.advanceTimersByTimeAsync(3100);
     await exporting;
+    expect(source.loop).toBe(expectedLoop);
     expect(gain.gain.value).toBe(0.3);
     expect(source.connect).toHaveBeenCalledWith(gain);
     expect(gain.connect).toHaveBeenCalledWith(destination);

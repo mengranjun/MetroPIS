@@ -1,8 +1,9 @@
 /** PISP v1 = "PISP" + uint32 LE 清单字节数 + UTF-8 JSON + 单独音源、视频、队列素材的原始字节。 */
 import { MAX_AUDIO_FILE_BYTES, validateAudioLibrary, type AudioAsset, type AudioLibraryState } from './audio-library';
 import { parseProject } from './data';
-import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, type ExportSettings } from './export';
+import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, type ExportSettings } from './export-settings';
 import type { StudioState } from './model';
+import { hasPronunciationClips, loadPronunciationClip, MAX_STATION_CLIP_BYTES, referencedPronunciationIds, savePronunciationClips, type PronunciationClip } from './pronunciation-clips';
 
 export const PROJECT_PACKAGE_EXTENSION = '.pisp';
 const MAGIC = 'PISP';
@@ -21,6 +22,7 @@ type Media = {
   videoFile: File | null;
   library: AudioLibraryState | null;
   queueApplied: boolean;
+  pronunciationClips?: PronunciationClip[];
 };
 type Chunk = Pick<Blob, 'type' | 'size'>;
 type PackedFile = Chunk & Pick<File, 'name' | 'lastModified'>;
@@ -28,9 +30,48 @@ type Manifest = Project & {
   version: 1;
   audioFile: PackedFile | null;
   videoFile: PackedFile | null;
-  library: { assets: (Omit<AudioAsset, 'blob'> & { blob: Chunk })[]; queue: AudioLibraryState['queue'] } | null;
+  library: (Omit<AudioLibraryState, 'assets'> & { assets: (Omit<AudioAsset, 'blob'> & { blob: Chunk })[] }) | null;
   queueApplied: boolean;
+  pronunciationClips?: { id: string; blob: Chunk }[];
 };
+
+export async function createPortableProjectPackage(input: Project & Partial<Media>): Promise<Blob> {
+  const ids = referencedPronunciationIds(input.state.pronunciations);
+  const pronunciationClips: PronunciationClip[] = [];
+  for (const id of ids) {
+    const blob = await loadPronunciationClip(id);
+    if (!blob) throw new Error('本机缺少已采用的站名录音。请导入原项目包，或在发音卡中重新采用样本后再打包。');
+    pronunciationClips.push({ id, blob });
+  }
+  return createProjectPackage({ ...input, pronunciationClips });
+}
+
+export async function restorePronunciationClips(project: Pick<Media, 'pronunciationClips'> & Pick<Project,'state'>) {
+  const clips = project.pronunciationClips ?? [];
+  const stored = await hasPronunciationClips(clips.map(c=>c.id));
+  const remap = new Map<string,string>();
+  const imported: PronunciationClip[] = [];
+  for (const {id,blob} of clips) {
+    const bytes = new DataView(await blob.slice(0,12).arrayBuffer());
+    if (bytes.byteLength < 12 || bytes.getUint32(0) !== 0x52494646 || bytes.getUint32(8) !== 0x57415645)
+      throw new Error('项目中的站名样本不是有效的 WAV 录音。');
+    let nextId = id;
+    if (stored.has(id)) {
+      const existing = await loadPronunciationClip(id);
+      if (existing?.size === blob.size) {
+        const a = new Uint8Array(await existing.arrayBuffer()), b = new Uint8Array(await blob.arrayBuffer());
+        if (a.every((byte,index)=>byte===b[index])) continue;
+      }
+      nextId = crypto.randomUUID(); remap.set(id,nextId);
+    }
+    imported.push({id:nextId,blob});
+  }
+  await savePronunciationClips(imported);
+  // Importing an older/external project cannot overwrite a different take in another saved scene.
+  if (remap.size) for (const card of project.state.pronunciations ?? []) for (const r of Object.values(card.readings)) {
+    if (r.clipId && remap.has(r.clipId)) r.clipId = remap.get(r.clipId);
+  }
+}
 
 function checkChunk(chunk: Chunk, video = false) {
   if (!chunk || !Number.isSafeInteger(chunk.size) || chunk.size <= 0 || typeof chunk.type !== 'string' ||
@@ -83,8 +124,17 @@ export function createProjectPackage(input: Project & Partial<Media>): Blob {
     library: library && {
       assets: library.assets.map(({ blob, ...asset }) => ({ ...asset, blob: pack(blob) })),
       queue: library.queue,
+      aiSupplement: library.aiSupplement,
     },
   };
+  const references = referencedPronunciationIds(state.pronunciations);
+  if (references.size || input.pronunciationClips?.length) {
+    manifest.pronunciationClips = (input.pronunciationClips ?? []).map(({id,blob}) => {
+      if (!references.delete(id) || blob.size > MAX_STATION_CLIP_BYTES) throw new Error('项目包中的站名音频无效。');
+      return { id, blob: pack(blob) };
+    });
+    if (references.size) throw new Error('项目包缺少引用的站名音频。');
+  }
   const bytes = new TextEncoder().encode(JSON.stringify(manifest));
   if (bytes.length > MAX_MANIFEST_BYTES) throw new Error('项目包的清单超过 8 MB。');
   const length = new DataView(new ArrayBuffer(4));
@@ -134,8 +184,17 @@ export async function readProjectPackage(file: Blob): Promise<Project & Media> {
   const library = packed && {
     assets: packed.assets.map(asset => ({ ...asset, blob: unpack(asset?.blob) })),
     queue: packed.queue,
+    aiSupplement: packed.aiSupplement,
   };
+  const references = referencedPronunciationIds(state.pronunciations);
+  if (manifest.pronunciationClips !== undefined && !Array.isArray(manifest.pronunciationClips)) throw new Error('项目包中的站名音频无效。');
+  const pronunciationClips = manifest.pronunciationClips?.map(clip => {
+    if (!clip || !references.delete(clip.id) || !clip.blob || clip.blob.size > MAX_STATION_CLIP_BYTES)
+      throw new Error('项目包中的站名音频无效。');
+    return { id: clip.id, blob: unpack(clip.blob) };
+  });
+  if (references.size) throw new Error('项目包缺少引用的站名音频。');
   if (offset !== file.size) throw new Error('项目包的媒体长度与清单不符。');
   checkLibrary(library, queueApplied);
-  return { state, mode, timeline, exportSettings, audioFile, videoFile, library, queueApplied };
+  return { state, mode, timeline, exportSettings, audioFile, videoFile, library, queueApplied, ...(pronunciationClips ? { pronunciationClips } : {}) };
 }

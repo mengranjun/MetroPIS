@@ -1,29 +1,43 @@
 // 连接场景设置、画布预览、播放、项目存档和本地导出。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowLeft, ArrowLeftRight, ArrowRight, AudioLines, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Download, Expand, FileDown, FileUp, FolderOpen, Gauge, Headphones, Info, Layers3, Maximize2, Minus, Package, Pause, Play, Plus, Radio, Repeat2, RotateCcw, Save, Settings2, SlidersHorizontal, TrainFront, Volume2, VolumeX, X } from 'lucide-react';
 import { DEFAULT_STATE, LINES, PRESETS, TERMINAL_ARRIVAL_DEFAULTS, TERMINAL_NEXT_DEFAULTS, buildMessage, buildMessageParts, getOrdinaryAnnouncementTemplates, isLegacyLine6, isTerminalAnnouncement, getInStationTransferLines, getExitTransferLines, getLine, getPreset, getDisplayPreset, getBackToBackStyle, getTerminalEnglish, getRouteStations, getAdjacentStations, getRingDirection, shouldShowTerminal, parseProject, selectDisplayPreset, selectPreset, followsRouteTerminal, selectRouteDirection } from './data';
 import { TRAIN_NICKNAMES } from './nicknames';
 import { getOrderedRouteStations } from './data';
 import { ARROW_DIMENSION_LIMITS, BACK_SCREEN_STYLES, HOLD_TEXT_STYLE, LED_WIDTHS, LEGACY_LED_LIMITS, LEGACY_STAGE_LABELS, type ArrowDimension, type LegacyLedStageKind, type OrdinaryAnnouncementTemplates, type ScreenScope, type StudioState } from './model';
 import { getAdaptiveVisualDuration, getLedArrowDefaults, getLedTextColor, getScreenSize, renderScreen } from './renderer';
-import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration, exportVideo, type ExportSettings } from './export';
+import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration, type ExportSettings } from './export-settings';
 import { advancePlayback, playbackPosition } from './playback';
 import { getMarqueePause } from './marquee';
 import { getLegacyLedGaps } from './led-sequence';
 import { createVideoSource } from './video';
-import { AudioWorkbench, type AudioWorkbenchHandle } from './AudioWorkbench';
-import { renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
+import type { AudioWorkbenchHandle } from './AudioWorkbench';
+import { Field, NumericInput } from './FormFields';
+import { readWorkbenchSnapshot, restoreWorkbenchSnapshot } from './workbench-storage';
+import { ScenePicker } from './ScenePicker';
+import { referencedAudioAssetIds, renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
 import { useQueueAudio, type AppliedQueueAudio } from './use-queue-audio';
 import { IS_PAGES_BUILD } from './deployment';
 import { TimelineEditor } from './TimelineEditor';
-import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTimelineScene, MAX_TIMELINE_SECONDS, parseTimeline, type TimelineSegment } from './timeline';
-import { prepareTimelineAudio } from './timeline-audio';
-import { createProjectPackage, PROJECT_PACKAGE_EXTENSION, readProjectPackage } from './project-package';
-import { VoiceClonePanel } from './VoiceClonePanel';
+import { RouteChangeDialog } from './RouteChangeDialog';
+import type { CheckSource } from './timeline-preflight';
+import { LedColorInput, LedColorPreviewProvider, useLedPreviewState } from './LedColorInput';
+import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTimelineScene, MAX_TIMELINE_SECONDS, parseTimeline, scheduleTimeline, type TimelineSegment } from './timeline';
+import { getSceneAudioContext, prepareTimelinePlayback } from './timeline-audio';
+import { createPortableProjectPackage, PROJECT_PACKAGE_EXTENSION, readProjectPackage, restorePronunciationClips } from './project-package';
+
 import { AiGenerationStatus, type AiGenerationProgress } from './AiGenerationStatus';
 import { getAiSpeechTexts } from './ai-speech';
 import { getActiveVoiceProfiles, loadVoiceProfiles, subscribeToVoiceProfiles, type VoiceProfiles } from './voice-profiles';
-import { prepareClonedScene, prepareClonedSegments, readVoiceStatus, type VoiceEngineStatus } from './voice-clone';
+import type { VoiceEngineStatus } from './voice-clone';
+
+const loadWorkbench = () => import('./AudioWorkbench');
+const loadVoice = () => import('./voice-clone');
+const TimelinePreflight = lazy(() => import('./TimelinePreflight').then(module => ({default: module.TimelinePreflight})));
+const AudioWorkbench = lazy(() => loadWorkbench().then(module => ({ default: module.AudioWorkbench })));
+const VoiceClonePanel = lazy(() => import('./VoiceClonePanel').then(module => ({ default: module.VoiceClonePanel })));
+const StationPronunciationPanel = lazy(() => import('./StationPronunciationPanel').then(module => ({ default: module.StationPronunciationPanel })));
+const VideoExportOptions = lazy(() => import('./VideoExportOptions'));
 
 /** 延迟跟随高频变化的值，用于避免逐字输入时反复触发音频合成。 */
 function useDebouncedValue<T>(value: T, delay = 400): T {
@@ -46,7 +60,36 @@ type SettingsTab = typeof SETTINGS_TABS[number][0];
 type MobileView = 'preview' | 'settings';
 type PlaybackMode = 'scene' | 'timeline';
 type ProjectTimeline = { mode: PlaybackMode; segments?: TimelineSegment[] };
+type PreparedTrack = { file: File | null; seconds?: number; missing?: string[]; retryable?: boolean; schedule?: ReturnType<typeof scheduleTimeline> };
+type AppliedSceneQueue = AppliedQueueAudio & { mixed?: { profiles: VoiceProfiles; missing: string[]; retryable?: boolean } };
 const EMPTY_TIMELINE: TimelineSegment[] = [];
+
+function queueContextKey(library: AudioLibraryState, context: AudioQueueContext): string {
+  const hasFallback = library.queue.some(item => item.enabled && item.mismatch === 'speak' &&
+    (item.phase ?? 'next') === context.phase && item.station?.trim() && item.station.trim() !== context.station.trim());
+  const { messageZh, messageEn, ...cueContext } = context;
+  return JSON.stringify(hasFallback ? context : cueContext);
+}
+
+function phaseQueueContexts(scene: StudioState) {
+  return {
+    next: getSceneAudioContext({ ...scene, phase: 'next' }),
+    arriving: getSceneAudioContext({ ...scene, phase: 'arriving' }),
+  };
+}
+
+function missingQueueNotice(missing: readonly string[] = []): string {
+  if (!missing.length) return '';
+  return missing.length === 1 ? missing[0] : `${missing[0]}；另有 ${missing.length - 1} 项未补读。`;
+}
+
+function trackNotice(track?: PreparedTrack | null): string {
+  return missingQueueNotice(track?.missing);
+}
+
+function reusableTrack(track: PreparedTrack | null): PreparedTrack | null {
+  return track?.retryable ? null : track;
+}
 const ANNOUNCEMENT_TEMPLATE_FIELDS = [
   ['nextZh', '下一站中文模板'],
   ['nextEn', '下一站英文模板'],
@@ -84,17 +127,15 @@ function saveBlob(blob: Blob, name: string) {
 function formatTime(t: number) { return `${Math.floor(t / 60).toString().padStart(2,'0')}:${Math.floor(t % 60).toString().padStart(2,'0')}`; }
 function Screen({ state, time, scope, video, drawEnabled = true }: { state: StudioState; time: number; scope: ScreenScope; video?:HTMLVideoElement|null; drawEnabled?:boolean }) {
   const ref = useRef<HTMLCanvasElement>(null); const size = getScreenSize(scope,state);
+  const frameState = useLedPreviewState(state, scope);
   useEffect(() => {
     if (!drawEnabled) return;
-    const draw = () => {if (ref.current) renderScreen(ref.current,state,time,scope,video ? {video} : undefined);};
+    const draw = () => {if (ref.current) renderScreen(ref.current,frameState,time,scope,video ? {video} : undefined);};
     draw(); video?.addEventListener('seeked',draw);video?.addEventListener('loadeddata',draw);
     return () => {video?.removeEventListener('seeked',draw);video?.removeEventListener('loadeddata',draw);};
-  }, [state, time, scope, video, drawEnabled]);
+  }, [frameState, time, scope, video, drawEnabled]);
   const scopeNames:Record<ScreenScope,string>={all:'整组屏幕',overdoor:'车门上方显示屏',gangway:'贯通道显示屏',backToBack:'背靠背显示屏',tv:'车门旁电视'};
   return <canvas ref={ref} width={size.width} height={size.height} role="img" className={`screen-canvas canvas-${scope}`} aria-label={`${scopeNames[scope]}：开往${state.direction || '未设置'}，${state.phase === 'arriving' ? '当前站' : '下一站'}${state.nextStation || '未设置'}`} />;
-}
-function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
-  return <label className="field"><span className="field-label">{label}</span>{children}{hint && <small>{hint}</small>}</label>;
 }
 function LedFontSize({ value, onChange }: { value: number; onChange: (value: number) => void }) {
   const min = 60, max = 160, step = 5, defaultSize = DEFAULT_STATE.fontScale;
@@ -143,44 +184,17 @@ function AnnouncementTemplateEditor({title, prefix, note, getValue, onEdit, onRe
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
   return <button type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} onClick={onChange}><span /></button>;
 }
-type NumericInputProps = { min:number; max:number; step?:number; label:string; placeholder?:string } & (
-  { value:number; allowEmpty?:false; onChange:(value:number)=>void } |
-  { value:number|undefined; allowEmpty:true; onChange:(value:number|undefined)=>void }
-);
-
-function NumericInput(props:NumericInputProps) {
-  const {value,min,max,step,label,placeholder} = props;
-  const [draft,setDraft] = useState(value?.toString() ?? '');
-  useEffect(() => setDraft(value?.toString() ?? ''), [value]);
-  function commit() {
-    const n = draft.trim() === '' ? undefined : Number(draft);
-    if (n === undefined || !Number.isFinite(n)) {
-      setDraft(value?.toString() ?? '');
-      return;
-    }
-    const bounded = Math.max(min, Math.min(max, n));
-    const next = step ? min + Math.round((bounded - min) / step) * step : bounded;
-    setDraft(String(next));
-    if (next !== value) props.onChange(next);
-  }
-  return <input type="number" inputMode={step === 1 ? 'numeric' : 'decimal'} aria-label={label} min={min} max={max}
-    step={step ?? 'any'} value={draft} placeholder={placeholder} onChange={e => {
-      const input = e.currentTarget;
-      setDraft(input.value);
-      if (props.allowEmpty && input.value === '' && !input.validity.badInput) props.onChange(undefined);
-      if (input.value !== '' && Number.isFinite(input.valueAsNumber) && input.validity.valid)
-        props.onChange(input.valueAsNumber);
-    }} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}/>;
-}
-
 export default function App() {
   const [state, setState] = useState<StudioState>(initialState);
   const [projectTimeline, setProjectTimeline] = useState(initialTimeline);
   const timelineActive = projectTimeline.mode === 'timeline';
   const segments = projectTimeline.segments ?? EMPTY_TIMELINE;
+  const scenePickerTarget = useRef<string | null>(null);
   const [timelineMuted, setTimelineMuted] = useState(false);
-  const [timelineAudio, setTimelineAudio] = useState<{ file: File | null } | null>(null);
-  const [clonedScene, setClonedScene] = useState<Awaited<ReturnType<typeof prepareClonedScene>>>(null);
+  const [timelineAudio, setTimelineAudio] = useState<PreparedTrack | null>(null);
+  const [browserSpeechSeconds, setBrowserSpeechSeconds] = useState<Record<string, number>>({});
+  const browserSpeech = useRef<{ id: string } | null>(null);
+  const [preparedScene, setPreparedScene] = useState<PreparedTrack | null>(null);
   const [voiceProfiles, setVoiceProfiles] = useState<VoiceProfiles>({});
   const applyVoiceProfiles = useCallback((incoming: VoiceProfiles) => {
     setVoiceProfiles(previous => {
@@ -200,9 +214,9 @@ export default function App() {
   const playbackPreparation = useRef(false);
   const [autosaveAvailable, setAutosaveAvailable] = useState(true);
   const [tab, setTab] = useState<SettingsTab>('scene');
+  const [soundVisited, setSoundVisited] = useState(false);
   const [mobileView, setMobileView] = useState<MobileView>('preview');
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia(MOBILE_WORKBENCH).matches);
-  const previewVisible = !mobileLayout || mobileView === 'preview';
   const mobileScroll = useRef<Record<MobileView, number>>({preview:0, settings:0});
   const restoreMobileScroll = useRef(false);
   const settingsBody = useRef<HTMLDivElement>(null);
@@ -210,15 +224,17 @@ export default function App() {
   const focusMessageOnOpen = useRef(false);
   const [playing, setPlaying] = useState(false); const [time, setTime] = useState(0); const timeRef = useRef(0);
   const [focus, setFocus] = useState<ScreenScope | null>(null); const [showSources, setShowSources] = useState(false);
+  const previewVisible = !focus && (!mobileLayout || mobileView === 'preview');
   const [exportOpen, setExportOpen] = useState(false); const [scope, setScope] = useState<ScreenScope>('all');
-  const activeDialog = focus ? 'focus' : exportOpen ? 'export' : showSources ? 'sources' : null;
+  const [pendingPreset, setPendingPreset] = useState<string | null>(null);
+  const activeDialog = pendingPreset ? 'route' : focus ? 'focus' : exportOpen ? 'export' : showSources ? 'sources' : null;
   const workbench = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const [exportSettings, setExportSettings] = useState(DEFAULT_EXPORT_SETTINGS);
   const [progress, setProgress] = useState<number | null>(null); const [exportStage, setExportStage] = useState('');
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [audioMetadata, setAudioMetadata] = useState<{file: File; seconds: number}>();
-  const [appliedQueue,setAppliedQueue]=useState<AppliedQueueAudio|null>(null); const [notice, setNotice] = useState('');
+  const [appliedQueue,setAppliedQueue]=useState<AppliedSceneQueue|null>(null); const [notice, setNotice] = useState('');
   const [videoFile,setVideoFile] = useState<File|null>(null); const [video,setVideo] = useState<HTMLVideoElement|null>(null);
   const [projectBusy, setProjectBusy] = useState(false);
   const projectOperation = useRef(false);
@@ -228,6 +244,8 @@ export default function App() {
   const resizeRef=useRef<{x:number;width:number}|null>(null);
   const [backend, setBackend] = useState(false); const abortRef = useRef<AbortController | null>(null);
   const projectInput = useRef<HTMLInputElement>(null); const audioInput = useRef<HTMLInputElement>(null); const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playingAudio = useRef<HTMLAudioElement | null>(null);
+  const audioPlayAttempt = useRef<Promise<void> | null>(null);
   const videoInput = useRef<HTMLInputElement>(null);
   const preset = getPreset(state.presetId); const line = getLine(preset.line);
   const displayPreset = getDisplayPreset(state);
@@ -238,26 +256,78 @@ export default function App() {
   // 站名逐字变化时先稳定再交给音频队列，避免每个字符都触发一次合成与进度归零。
   const audioStation=useDebouncedValue(`${state.nextStation}\u0000${state.nextStationEn}`);
   const [audioNextStation,audioNextStationEn]=audioStation.split('\u0000');
-  const queueContexts=Object.fromEntries((['next','arriving'] as const).map(phase=>{const parts=buildMessageParts({...state,nextStation:audioNextStation,nextStationEn:audioNextStationEn,phase});return[phase,{phase,station:audioNextStation,stationEn:audioNextStationEn,messageZh:parts.chinese,messageEn:parts.english}];})) as Record<StudioState['phase'],AudioQueueContext>;
-  const queueContext=queueContexts[state.phase];
-  const queueAudio=useQueueAudio(appliedQueue,queueContext);
+  const queueStationPending = state.nextStation !== audioNextStation || state.nextStationEn !== audioNextStationEn;
+  const liveQueueContext = useMemo(() => getSceneAudioContext(state), [state]);
+  const appliedLibrary = appliedQueue?.library;
+  const checkSource = useMemo<CheckSource>(() => audioFile ? { kind: 'recording' } : appliedLibrary
+    ? { kind: 'queue', library: appliedLibrary, voices: voiceProfiles, pages: IS_PAGES_BUILD }
+    : voiceEngine === 'clone' && !IS_PAGES_BUILD ? {kind:'clone', voices:voiceProfiles} : {kind:'system'},
+    [audioFile, appliedLibrary, voiceProfiles, voiceEngine]);
+  const mixedSceneQueue = Boolean(appliedLibrary?.aiSupplement?.[state.phase]);
+  const useMixedQueue = timelineActive
+    ? segments.some(segment => appliedLibrary?.aiSupplement?.[segment.phase]) : mixedSceneQueue;
+  const backgroundQueue = useQueueAudio(timelineActive || useMixedQueue || queueStationPending ? null : appliedQueue, liveQueueContext);
+  const queueAudio = !timelineActive && !useMixedQueue && appliedQueue && queueStationPending
+    ? { file: null, status: 'preparing' as const, error: '' } : backgroundQueue;
   const useClone = voiceEngine === 'clone' && !audioFile && !appliedQueue;
+  const usePreparedVoice = useClone || useMixedQueue;
   const automaticSpeech = useMemo(() => getAiSpeechTexts({ ...state, aiSpeechText: undefined }), [state]);
-  const clonedTrackInput = useMemo(() => {
-    if (!useClone) return state;
-    if (!timelineActive) return JSON.stringify([state.sound, state.volume > 0, getAiSpeechTexts(state)]);
+  const voiceTrackInput = useMemo(() => {
+    if (useMixedQueue && appliedLibrary) {
+      if (!timelineActive) return JSON.stringify([state.sound, state.volume > 0, queueContextKey(appliedLibrary, liveQueueContext)]);
+      return JSON.stringify(segments.map(segment => {
+        const scene = getTimelineScene(state, segment);
+        return [segment.duration, scene.sound, scene.volume, queueContextKey(appliedLibrary, getSceneAudioContext(scene))];
+      }));
+    }
+    if (!useClone) {
+      if (!timelineActive) return state;
+      return JSON.stringify(segments.map(segment => {
+        const scene = getTimelineScene(state, segment);
+        return [scene.sound, scene.volume, audioFile ? null : getSceneAudioContext(scene)];
+      }));
+    }
+    if (!timelineActive) return JSON.stringify([state.sound, state.volume > 0, getAiSpeechTexts(state), state.pronunciations]);
     const base = { ...state, aiSpeechText: undefined };
-    return JSON.stringify(segments.map(segment => {
+    return JSON.stringify([state.pronunciations, segments.map(segment => {
       const scene = getTimelineScene(base, segment);
       return [segment.duration, scene.sound, scene.volume, getAiSpeechTexts(scene)];
-    }));
-  }, [useClone, timelineActive, state, segments]);
+    })]);
+  }, [useClone, useMixedQueue, appliedLibrary, liveQueueContext, timelineActive, state, segments, audioFile]);
   const hasVoiceProfile = Boolean(voiceProfiles['zh-CN'] || voiceProfiles['en-US']);
-  const sceneAudioFile = appliedQueue ? queueAudio.file : audioFile ?? (useClone ? clonedScene?.file ?? null : null);
+  const matchingQueueSeed = appliedQueue?.mixed && appliedQueue.context && appliedQueue.mixed.profiles === voiceProfiles &&
+    queueContextKey(appliedQueue.library, appliedQueue.context) === queueContextKey(appliedQueue.library, liveQueueContext);
+  const readyScene: PreparedTrack | null = preparedScene ?? (mixedSceneQueue && matchingQueueSeed && appliedQueue?.mixed
+    ? { file: appliedQueue.file, missing: appliedQueue.mixed.missing, retryable: appliedQueue.mixed.retryable } : null);
+  const sceneAudioFile = usePreparedVoice && !timelineActive ? readyScene?.file ?? null
+    : appliedQueue ? queueAudio.file : audioFile;
   const activeAudioFile=timelineActive ? timelineAudio?.file ?? null : sceneAudioFile;
-  const clonedSinglePlayback = useClone && !timelineActive;
+  const clonedSinglePlayback = usePreparedVoice && !timelineActive;
   const loopAudioFile = state.loop && !clonedSinglePlayback;
-  const timelineDuration = getTimelineDuration(segments);
+  const cooldown = state.timelineCooldownSeconds ?? 0;
+  const needsLocalSystemTrack = !IS_PAGES_BUILD && !useClone && !audioFile && !appliedQueue;
+  const browserTimeline = IS_PAGES_BUILD && timelineActive && !audioFile && !appliedQueue;
+  const timingStateKey = timelineActive ? JSON.stringify({
+    ...state, ledTextColor: undefined, arrowColor: undefined, sound: undefined,
+    volume: undefined, aiSpeechTemplates: undefined, aiSpeechText: undefined, pronunciations: undefined, timelineCooldownSeconds: undefined, loop: undefined,
+  }) : '';
+  const visualSeconds = useMemo(() => timelineActive ? segments.map(segment => {
+    const scene = getTimelineScene(state, segment);
+    return Math.max(getAdaptiveVisualDuration(scene, 'gangway'), getAdaptiveVisualDuration(scene, 'backToBack'));
+  }) : [], [timelineActive, segments, timingStateKey]);
+  const visualSchedule = useMemo(() => scheduleTimeline(segments, visualSeconds, [], cooldown), [segments, visualSeconds, cooldown]);
+  const browserSchedule = useMemo(() => browserTimeline
+    ? scheduleTimeline(segments, visualSeconds, segments.map(segment => browserSpeechSeconds[segment.id] ?? 0), cooldown)
+    : null, [browserTimeline, segments, visualSeconds, browserSpeechSeconds, cooldown]);
+  const playbackSchedule = timelineAudio?.schedule ?? browserSchedule ?? visualSchedule;
+  const playbackSegments = playbackSchedule.segments;
+  useLayoutEffect(() => {
+    if (!timelineActive || scenePickerTarget.current === null) return;
+    const index = playbackSegments.findIndex(s => s.id === scenePickerTarget.current);
+    scenePickerTarget.current = null;
+    if (index >= 0) seek(getTimelineDuration(playbackSegments.slice(0, index)));
+  }, [timelineActive, playbackSegments]);
+  const timelineDuration = getTimelineDuration(playbackSegments);
   const playbackSound = timelineActive ? !timelineMuted : state.sound;
   const playbackVolume = timelineActive ? 1 : state.volume;
   const audioSeconds = audioMetadata && audioMetadata.file === activeAudioFile ? audioMetadata.seconds : 0;
@@ -272,8 +342,8 @@ export default function App() {
     return Math.max(state.duration, Math.ceil(legacyDuration));
   }, [state]);
   const previewDuration = timelineActive ? timelineDuration
-    : useClone && state.sound && clonedScene ? Math.max(scenePreviewDuration, clonedScene.seconds) : scenePreviewDuration;
-  const phaseQueueName=state.phase==='arriving'?'到站播报队列':'预备播报队列';
+    : usePreparedVoice && state.sound && readyScene ? Math.max(scenePreviewDuration, readyScene.seconds ?? audioSeconds) : scenePreviewDuration;
+  const mixedQueueNotice = useMixedQueue ? trackNotice(timelineActive ? timelineAudio : readyScene) : '';
   const routeStations=getRouteStations(state);
   const terminalFollowsDirection = followsRouteTerminal(state);
   const transferSummary = [
@@ -281,14 +351,20 @@ export default function App() {
     {label:'出站换乘', lines:getExitTransferLines(state)},
   ].filter(group => group.lines.length)
     .map(group => group.label + ' ' + group.lines.map(n => `${n} 号线`).join('、')).join(' · ');
-  const stationOptions=[...new Map((line.branches?.flatMap(b=>b.stations)??line.stations).map(s=>[s.zh,s])).values()];
+  const stationOptions = useMemo(() => [...new Map((line.branches?.flatMap(b=>b.stations)??line.stations).map(s=>[s.zh,s])).values()], [line]);
+  const stationSuggestions = line.id === '16' ? routeStations : stationOptions;
   const adjacent=getAdjacentStations(state);
   const customNeighbors=state.neighborMode==='custom'||!routeStations.some(s=>s.zh===state.nextStation.trim());
   const position = timelineActive && time === previewDuration
     ? previewDuration : playbackPosition(time,previewDuration,state.loop);
-  const timelineFrame = timelineActive ? getTimelinePosition(segments, position) : null;
-  const displayedSegment = timelineFrame?.segment;
+  const timelineFrame = timelineActive ? getTimelinePosition(playbackSegments, position) : null;
+  const coolingDown = !!timelineFrame && timelineFrame.time >= playbackSchedule.contentSeconds[timelineFrame.index] &&
+    timelineFrame.segment.duration > playbackSchedule.contentSeconds[timelineFrame.index];
+  const displayedSegment = timelineFrame ? segments[timelineFrame.index] : undefined;
   const previewState = useMemo(() => displayedSegment ? getTimelineScene(state, displayedSegment) : state, [state, displayedSegment]);
+  const workbenchPhases = useMemo(() => phaseQueueContexts(previewState), [previewState]);
+  const workbenchContext = workbenchPhases[previewState.phase];
+  const phaseQueueName = workbenchContext.phase === 'arriving' ? '到站播报队列' : '预备播报队列';
   const previewTime = timelineActive ? timelineFrame?.time ?? 0 : time;
   const update = (patch: Partial<StudioState>) => setState(s => ({ ...s, ...patch }));
   function updateLegacyDuration(kind:LegacyLedStageKind, seconds:number|undefined) {
@@ -311,6 +387,7 @@ export default function App() {
 
   function selectSettingsTab(nextTab: SettingsTab) {
     if (nextTab === tab) return;
+    if (nextTab === 'sound') setSoundVisited(true);
     setTab(nextTab);
     if (mobileLayout) window.scrollTo(0, 0);
     else settingsBody.current?.scrollTo(0, 0);
@@ -378,7 +455,7 @@ export default function App() {
     };
   }, [activeDialog]);
 
-  useEffect(()=>{if(appliedQueue && !timelineActive)seek(0);},[appliedQueue,state.phase,audioNextStation,sceneAudioFile,timelineActive]);
+  useEffect(()=>{if(appliedQueue && !mixedSceneQueue && !timelineActive)seek(0);},[appliedQueue,mixedSceneQueue,state.phase,audioNextStation,sceneAudioFile,timelineActive]);
 
   useEffect(() => {
     let active = true;
@@ -394,19 +471,20 @@ export default function App() {
   }, [applyVoiceProfiles]);
 
   useEffect(() => {
-    if (IS_PAGES_BUILD) return;
+    if (IS_PAGES_BUILD || !soundVisited) return;
     const abort = new AbortController();
-    void readVoiceStatus(abort.signal).then(setVoiceStatus, () => {});
+    void loadVoice().then(module => module.readVoiceStatus(abort.signal)).then(setVoiceStatus, () => {});
     return () => abort.abort();
-  }, []);
+  }, [soundVisited]);
 
   useEffect(() => {
     setTimelineAudio(null);
-    setClonedScene(null);
+    setBrowserSpeechSeconds(previous => Object.keys(previous).length ? {} : previous);
+    setPreparedScene(null);
     setPreparingTimeline(false);
     setVoiceProgress(null);
-    if (timelineActive || useClone) setPlaying(false);
-    if (useClone && !timelineActive) {
+    if (timelineActive || usePreparedVoice) setPlaying(false);
+    if (usePreparedVoice && !timelineActive) {
       timeRef.current = 0;
       setTime(0);
     }
@@ -415,7 +493,8 @@ export default function App() {
       timelineAbort.current = null;
       playbackPreparation.current = false;
     };
-  }, [timelineActive, useClone ? null : segments, clonedTrackInput, audioFile, appliedQueue, useClone, voiceProfiles]);
+  }, [timelineActive, usePreparedVoice ? null : segments, voiceTrackInput, audioFile, appliedQueue, usePreparedVoice, voiceProfiles,
+    timelineActive ? visualSchedule : null]);
 
   useEffect(()=>{try{if(sidebarWidth===undefined)localStorage.removeItem('sh-pis-sidebar-width');else localStorage.setItem('sh-pis-sidebar-width',String(sidebarWidth));}catch{/* Layout remains usable when browser storage is unavailable. */}},[sidebarWidth]);
 
@@ -443,32 +522,52 @@ export default function App() {
   }, [notice]);
   useEffect(() => {
     if (!playing) return;
-    let raf = 0; let previous = performance.now(); let lastDraw = 0; let lastMediaSync = 0;
+    let raf = 0; let previous = performance.now(); let lastDraw = 0;
+    let previousAudioTime: number | undefined;
     const tick = (now: number) => {
-      const delta = (now - previous) / 1000; previous = now;
+      let delta = (now - previous) / 1000;
+      previous = now;
       const prior = timeRef.current;
+      const audio = audioRef.current;
+      if (playbackSound && playbackVolume > 0 && activeAudioFile) {
+        const offset = audio ? getAudioOffset(prior, audio.duration) : 0;
+        if (!audio || !Number.isFinite(audio.duration) || offset + .001 < audio.duration) {
+          // While audio is loading, starting, or seeking, hold the visual clock at the same position.
+          if (!audio || !audio.ended && (playingAudio.current !== audio || audio.paused || audio.seeking || audio.readyState < 2)) {
+            previousAudioTime = undefined;
+            raf = requestAnimationFrame(tick);
+            return;
+          }
+          const audioTime = audio.currentTime;
+          const wrapped = loopAudioFile && previousAudioTime !== undefined &&
+            previousAudioTime - audioTime > audio.duration / 2 && offset - audioTime > audio.duration / 2;
+          delta = audioTime - offset + (wrapped ? audio.duration : 0);
+          previousAudioTime = audioTime;
+        } else previousAudioTime = undefined;
+      } else previousAudioTime = undefined;
+      if (browserTimeline && browserSpeech.current) {
+        const frame = getTimelinePosition(playbackSegments, playbackPosition(prior, timelineDuration, state.loop));
+        if (frame?.segment.id === browserSpeech.current.id && frame.time + delta >= playbackSchedule.contentSeconds[frame.index]) {
+          updateBrowserSpeechDuration(frame.index, frame.time + delta + .25, prior);
+          raf = requestAnimationFrame(tick);
+          return;
+        }
+      }
       const next = advancePlayback(prior,delta,previewDuration,state.loop);
       timeRef.current = next.elapsed;
       if (next.finished) {setTime(next.elapsed);setPlaying(false);return;}
-      const audio = audioRef.current;
       if (clonedSinglePlayback && audio && playbackSound && state.loop
           && Math.floor(prior / previewDuration) < Math.floor(next.elapsed / previewDuration)) {
-        alignPreviewAudio(audio, next.elapsed, true);
-      }
-      if (now - lastMediaSync >= 250) {
-        if (playbackSound && audio && !audio.paused && audio.readyState >= 2 && audio.duration > 0) {
-          const expected = getAudioOffset(timeRef.current, audio.duration);
-          const difference = Math.abs(expected-audio.currentTime);
-          const drift = loopAudioFile ? Math.min(difference,audio.duration-difference) : difference;
-          if (drift > .12 && !audio.ended) audio.currentTime = expected;
-        }
-        lastMediaSync = now;
+        timeRef.current = Math.floor(next.elapsed / previewDuration) * previewDuration;
+        alignPreviewAudio(audio, timeRef.current, playbackVolume > 0);
+        previousAudioTime = undefined;
       }
       if (now - lastDraw > 32) { setTime(timeRef.current); lastDraw = now; }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
-  }, [playing, previewDuration, state.loop, clonedSinglePlayback, loopAudioFile, playbackSound, activeAudioFile]);
+  }, [playing, previewDuration, state.loop, clonedSinglePlayback, loopAudioFile, playbackSound, playbackVolume, activeAudioFile,
+    browserTimeline, browserTimeline ? playbackSchedule : null]);
   useEffect(() => {
     if (!state.loop && timeRef.current > previewDuration) seek(previewDuration);
   }, [previewDuration,state.loop]);
@@ -493,11 +592,22 @@ export default function App() {
     const audio = new Audio(url);
     audioRef.current = audio;
     const readDuration = () => setAudioMetadata({file:activeAudioFile,seconds:audio.duration});
+    const ready = () => { if (audioRef.current === audio) playingAudio.current = audio; };
+    const waiting = () => { if (playingAudio.current === audio) playingAudio.current = null; };
     audio.addEventListener('durationchange', readDuration);
+    audio.addEventListener('playing', ready);
+    const seeked = () => { if (!audio.paused && audio.readyState >= 2) ready(); };
+    audio.addEventListener('seeked', seeked);
+    audio.addEventListener('waiting', waiting);
+    audio.addEventListener('pause', waiting);
     if (Number.isFinite(audio.duration)) readDuration();
     return () => {
       audio.removeEventListener('durationchange', readDuration);
-      audio.pause();
+      audio.removeEventListener('playing', ready);
+      audio.removeEventListener('seeked', seeked);
+      audio.removeEventListener('waiting', waiting);
+      audio.removeEventListener('pause', waiting);
+      pausePreviewAudio(audio);
       audio.src = '';
       URL.revokeObjectURL(url);
       if (audioRef.current === audio) audioRef.current = null;
@@ -510,26 +620,41 @@ export default function App() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    if (playing && playbackSound) {
-      alignPreviewAudio(audio, timeRef.current, true);
-    } else audio.pause();
-  }, [playing, playbackSound, activeAudioFile, loopAudioFile, clonedSinglePlayback, previewDuration, state.loop]);
+    if (playing && playbackSound && playbackVolume > 0) {
+      if (audio.paused) alignPreviewAudio(audio, timeRef.current, true);
+    } else pausePreviewAudio(audio);
+  }, [playing, playbackSound, playbackVolume > 0, activeAudioFile, loopAudioFile]);
   useEffect(() => {
     if (!timelineActive && !useClone && playing && state.sound && !activeAudioFile && !appliedQueue) previewVoice();
     else if (!timelineActive) window.speechSynthesis?.cancel();
   }, [timelineActive, useClone, playing, state.sound, activeAudioFile, appliedQueue]);
   const timelineCycle = timelineDuration > 0 ? Math.floor(time / timelineDuration) : 0;
+  const browserSpeechEnded = useRef<(id: string) => void>(() => {});
+  useLayoutEffect(() => {
+    browserSpeechEnded.current = id => {
+      const elapsed = timeRef.current;
+      const frame = getTimelinePosition(playbackSegments, playbackPosition(elapsed, timelineDuration, state.loop));
+      if (frame?.segment.id === id) updateBrowserSpeechDuration(frame.index, frame.time, elapsed);
+    };
+  });
   useEffect(() => {
-    if (!timelineActive) return;
-    if (!useClone && playing && playbackSound && displayedSegment && previewState.sound && !audioFile && !appliedQueue) {
-      speakScene(previewState, false);
-    }
-    else window.speechSynthesis?.cancel();
-    return () => window.speechSynthesis?.cancel();
-  }, [timelineActive, useClone, playing, playbackSound, displayedSegment, previewState, audioFile, appliedQueue, timelineCycle]);
+    if (!browserTimeline || !playing || !playbackSound || !displayedSegment ||
+        !previewState.sound || previewState.volume <= 0 || coolingDown) return;
+    const active = { id: displayedSegment.id };
+    browserSpeech.current = active;
+    speakScene(previewState, false, () => {
+      if (browserSpeech.current !== active) return;
+      browserSpeech.current = null;
+      browserSpeechEnded.current(active.id);
+    });
+    return () => {
+      if (browserSpeech.current === active) browserSpeech.current = null;
+      window.speechSynthesis?.cancel();
+    };
+  }, [browserTimeline, playing, playbackSound, displayedSegment, previewState, timelineCycle, coolingDown]);
   useEffect(() => { return () => { abortRef.current?.abort(); window.speechSynthesis?.cancel(); }; }, []);
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') { setFocus(null); setShowSources(false); if (!abortRef.current) setExportOpen(false); } };
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') { setPendingPreset(null); setFocus(null); setShowSources(false); if (!abortRef.current) setExportOpen(false); } };
     document.addEventListener('keydown', handler); return () => document.removeEventListener('keydown', handler);
   }, []);
 
@@ -538,16 +663,36 @@ export default function App() {
     if (clonedSinglePlayback) return Math.min(playbackPosition(value, previewDuration, state.loop), duration);
     return loopAudioFile ? value % duration : Math.min(value, duration);
   }
+  function pausePreviewAudio(audio: HTMLAudioElement) {
+    if (audioRef.current === audio) {
+      playingAudio.current = null;
+      audioPlayAttempt.current = null;
+    }
+    audio.pause();
+  }
   function alignPreviewAudio(audio: HTMLAudioElement, value: number, start: boolean) {
     const offset = getAudioOffset(value, audio.duration);
-    audio.currentTime = offset;
-    if (clonedSinglePlayback && Number.isFinite(audio.duration) && offset >= audio.duration) audio.pause();
-    else if (start) void audio.play().catch(() => tell('音频无法播放，请尝试 MP3 或 WAV 文件。'));
+    if (Math.abs(audio.currentTime - offset) > .001) audio.currentTime = offset;
+    if (Number.isFinite(audio.duration) && offset + .001 >= audio.duration) {
+      pausePreviewAudio(audio);
+    } else if (start && audio.paused && !audioPlayAttempt.current) {
+      const attempt = audio.play();
+      audioPlayAttempt.current = attempt;
+      void attempt.then(() => {
+        if (audioPlayAttempt.current === attempt) audioPlayAttempt.current = null;
+      }, error => {
+        if (audioPlayAttempt.current !== attempt) return;
+        audioPlayAttempt.current = null;
+        setPlaying(false);
+        tell(error instanceof DOMException && error.name === 'NotAllowedError'
+          ? '音轨已就绪，浏览器需要您再点一次「播放」。' : '音频无法播放，请尝试 MP3 或 WAV 文件。');
+      });
+    }
   }
   function seek(value: number) {
     timeRef.current = value;
     setTime(value);
-    if (audioRef.current) alignPreviewAudio(audioRef.current, value, clonedSinglePlayback && playing && playbackSound);
+    if (audioRef.current) alignPreviewAudio(audioRef.current, value, playing && playbackSound && playbackVolume > 0);
     if (video && video.duration > 0) video.currentTime = value % video.duration;
   }
   function previewVoice() {
@@ -555,15 +700,31 @@ export default function App() {
     if(appliedQueue){tell(queueAudio.status==='error'?queueAudio.error:queueAudio.status==='preparing'?'正在准备当前场景队列，请稍候。':'当前阶段无可用片段，队列保持静音。');return;}
     speakScene(state);
   }
-  function speakScene(scene: StudioState, announce = true) {
-    if (!window.speechSynthesis) { tell('当前浏览器不支持系统语音，请导入音源。'); return; }
+  function updateBrowserSpeechDuration(index: number, seconds: number, elapsed: number) {
+    const id = segments[index].id;
+    const content = Math.max(visualSchedule.contentSeconds[index], seconds);
+    const change = content - playbackSchedule.contentSeconds[index];
+    if (Math.abs(change) < .001) return;
+    const cycle = state.loop ? Math.floor(elapsed / timelineDuration) : 0;
+    const adjusted = elapsed + change * cycle;
+    timeRef.current = adjusted;
+    setTime(adjusted);
+    setBrowserSpeechSeconds(previous => ({ ...previous, [id]: seconds }));
+  }
+  function speakScene(scene: StudioState, announce = true, done?: () => void) {
+    if (!window.speechSynthesis) { tell('当前浏览器不支持系统语音，请导入音源。'); done?.(); return; }
     window.speechSynthesis.cancel();
     const parts = buildMessageParts(scene);
     const chinese = new SpeechSynthesisUtterance(parts.chinese);
     chinese.lang = 'zh-CN'; chinese.rate = .9; chinese.volume = scene.volume;
     const english = new SpeechSynthesisUtterance(parts.english); english.lang = 'en-US'; english.volume = scene.volume; english.rate = .9;
-    if (parts.chinese.trim()) window.speechSynthesis.speak(chinese);
-    if (parts.english.trim()) window.speechSynthesis.speak(english);
+    const phrases = [chinese, english].filter(phrase => phrase.text.trim());
+    let pending = phrases.length;
+    if (!pending) done?.();
+    for (const phrase of phrases) {
+      if (done) phrase.onend = phrase.onerror = () => { if (--pending === 0) done(); };
+      window.speechSynthesis.speak(phrase);
+    }
     if (announce) tell('系统合成语音试听 · 非上海地铁原声');
   }
   function selectVoiceEngine(engine: 'system' | 'clone') {
@@ -575,13 +736,13 @@ export default function App() {
     try { localStorage.setItem(VOICE_ENGINE_KEY, engine); } catch { /* Privacy settings may block persistence. */ }
   }
   async function refreshVoiceStatus() {
-    try { setVoiceStatus(await readVoiceStatus()); }
+    try { setVoiceStatus(await (await loadVoice()).readVoiceStatus()); }
     catch (error) { tell(error instanceof Error ? error.message : 'AI 语音状态读取失败。'); }
   }
   async function requireVoiceProfiles(signal: AbortSignal) {
     if (!hasVoiceProfile) throw new Error('请先在「声音」页保存并选择中文或英语参考音色。');
     if (voiceStatus.configured) return;
-    const status = await readVoiceStatus(signal);
+    const status = await (await loadVoice()).readVoiceStatus(signal);
     setVoiceStatus(status);
     if (!status.configured) throw new Error(status.message || '本地 Qwen3-TTS 运行环境尚未就绪。');
   }
@@ -592,27 +753,56 @@ export default function App() {
     const now = performance.now();
     setVoiceProgress(previous => ({ ...progress, startedAt: previous?.startedAt ?? now, updatedAt: now }));
   }
-  async function prepareTrack(signal: AbortSignal, progressMessage?: (message: string) => void) {
-    if (!timelineActive) {
-      reportVoiceProgress(START_VOICE_PROGRESS);
-      await requireVoiceProfiles(signal);
-      return prepareClonedScene(state, voiceProfiles, signal, reportVoiceProgress);
+  function showVoiceMixing(label: string) {
+    setVoiceProgress(previous => previous && { ...previous, label, completed: previous.total,
+      estimatedSeconds: undefined, updatedAt: performance.now() });
+  }
+  function prepareMixedSegments(library: AudioLibraryState, signal: AbortSignal) {
+    const contexts = segments.map(segment => {
+      const scene = getTimelineScene(state, segment);
+      return scene.sound && scene.volume > 0 ? getSceneAudioContext(scene) : null;
+    });
+    return import('./mixed-queue-audio').then(module => module.prepareQueueAudioBatch(library, contexts, { profiles: voiceProfiles, signal, onVoiceProgress: reportVoiceProgress }));
+  }
+  async function prepareTrack(signal: AbortSignal, progressMessage?: (message: string) => void): Promise<PreparedTrack | null> {
+    const timing = { visualSeconds, cooldown };
+    if (timelineActive) {
+      if (getTimelineDuration(visualSchedule.segments) > MAX_TIMELINE_SECONDS) {
+        throw new Error('连续报站超过 20 分钟。请缩短区间或冷却时间，或提高 LED 滚动速度。');
+      }
+      const render = (segmentFiles?: readonly (File | null)[]) => prepareTimelinePlayback(state, segments, {
+        audioFile, library: appliedLibrary ?? null, segmentFiles,
+      }, timing, signal, progressMessage);
+      if (useMixedQueue && appliedLibrary) {
+        const scenes = await prepareMixedSegments(appliedLibrary, signal);
+        showVoiceMixing('正在合并分镜音轨');
+        return {
+          ...await render(scenes.map(scene => scene.file)),
+          missing: [...new Set(scenes.flatMap(scene => scene.missing))],
+          retryable: scenes.some(scene => scene.retryable),
+        };
+      }
+      if (useClone && anyAudibleSegment()) {
+        reportVoiceProgress(START_VOICE_PROGRESS);
+        await requireVoiceProfiles(signal);
+        const clips = await (await loadVoice()).prepareClonedSegments(state, segments, voiceProfiles, signal, reportVoiceProgress);
+        showVoiceMixing('正在合并分镜音轨');
+        return render(clips.map(clip => clip?.file ?? null));
+      }
+      if (needsLocalSystemTrack && anyAudibleSegment()) {
+        const system = await (await import('./timeline-system-speech')).prepareSystemTimelineSpeech(state, segments, signal, progressMessage);
+        return { ...await render(system.files), missing: system.missing, retryable: system.missing.length > 0 };
+      }
+      return render();
     }
-    if (!useClone || !anyAudibleSegment()) {
-      return { file: await prepareTimelineAudio(
-        state, segments, { audioFile, library: appliedQueue?.library ?? null }, signal, progressMessage,
-      ) };
+    if (useMixedQueue && appliedLibrary) {
+      progressMessage?.('正在准备混合队列');
+      const result = await (await import('./mixed-queue-audio')).prepareQueueAudio(appliedLibrary, liveQueueContext, { profiles: voiceProfiles, signal, onVoiceProgress: reportVoiceProgress });
+      return { ...result, seconds: result.file ? await (await loadVoice()).readWavSeconds(result.file) : 0 };
     }
     reportVoiceProgress(START_VOICE_PROGRESS);
     await requireVoiceProfiles(signal);
-    const clips = await prepareClonedSegments(state, segments, voiceProfiles, signal, reportVoiceProgress);
-    setVoiceProgress(previous => previous && { ...previous, label: '正在合并分镜音轨',
-      completed: previous.total, estimatedSeconds: undefined, updatedAt: performance.now() });
-    const overruns = clips.filter((clip, index) => clip && clip.seconds > segments[index].duration).length;
-    if (overruns) tell(`${overruns} 段 AI 播报长于分镜，将裁至片段末尾。可在「声音」中按音轨延长。`);
-    return { file: await prepareTimelineAudio(state, segments, {
-      audioFile: null, library: null, segmentFiles: clips.map(clip => clip?.file ?? null),
-    }, signal) };
+    return (await loadVoice()).prepareClonedScene(state, voiceProfiles, signal, reportVoiceProgress);
   }
   function cancelVoicePreparation() {
     const current = timelineAbort.current;
@@ -642,49 +832,48 @@ export default function App() {
       }
     }
   }
-  async function fitTimelineToAiVoice() {
-    setPlaying(false);
-    await runVoicePreparation(async signal => {
-      reportVoiceProgress(START_VOICE_PROGRESS);
-      await requireVoiceProfiles(signal);
-      const clips = await prepareClonedSegments(state, segments, voiceProfiles, signal, reportVoiceProgress);
-      signal.throwIfAborted();
-      const next = segments.map((segment, index) => {
-        const clip = clips[index];
-        return clip && clip.seconds + .15 > segment.duration
-          ? { ...segment, duration: Math.ceil((clip.seconds + .15) * 10) / 10 }
-          : segment;
-      });
-      if (getTimelineDuration(next) > MAX_TIMELINE_SECONDS) throw new Error('延长后超过 20 分钟，请缩短部分文案或分镜。');
-      const extended = next.filter((segment, index) => segment !== segments[index]).length;
-      if (extended) editTimeline(next);
-      tell(extended ? `已按 AI 音轨延长 ${extended} 段分镜。` : '当前分镜已能容纳所选音色的播报。');
-    });
+  function applyTimelineTrack(track: PreparedTrack | null) {
+    if (track?.schedule && track.schedule !== playbackSchedule) {
+      const frame = getTimelinePosition(playbackSegments, playbackPosition(timeRef.current, previewDuration, state.loop));
+      if (frame) {
+        const scheduled = track.schedule.segments;
+        const start = getTimelineDuration(scheduled.slice(0, frame.index));
+        const relativeTime = frame.time < playbackSchedule.contentSeconds[frame.index] ? frame.time
+          : track.schedule.contentSeconds[frame.index] + frame.time - playbackSchedule.contentSeconds[frame.index];
+        seek(start + Math.min(relativeTime, scheduled[frame.index].duration));
+      }
+    }
+    setTimelineAudio(track ?? { file: null });
   }
   async function downloadCloneAudio() {
     setPlaying(false);
     await runVoicePreparation(async signal => {
-      const output = timelineActive ? timelineAudio ?? await prepareTrack(signal)
-        : clonedScene ?? await prepareTrack(signal);
+      const output = reusableTrack(timelineActive ? timelineAudio : readyScene) ?? await prepareTrack(signal);
       signal.throwIfAborted();
-      if (output?.file) saveBlob(output.file, `PIS-${preset.id}-AI播报.wav`);
-      else tell('当前场景无可下载的 AI 播报。');
+      if (timelineActive && output) applyTimelineTrack(output);
+      else if (useMixedQueue && output) setPreparedScene(output);
+      if (output?.file) saveBlob(output.file, `PIS-${preset.id}-${useMixedQueue ? '混合播报' : 'AI播报'}.wav`);
+      const warning = trackNotice(output);
+      if (warning) tell(warning);
+      else if (!output?.file) tell('当前场景无可下载的播报。');
     });
   }
   async function startPreparedPlayback() {
     await runVoicePreparation(async signal => {
       const output = await prepareTrack(signal);
       signal.throwIfAborted();
-      if (timelineActive) setTimelineAudio({ file: output?.file ?? null });
-      else if (output && 'seconds' in output) setClonedScene(output);
-      if (useClone && !output?.file) tell('当前播报文案没有可使用已选音色的内容。');
+      if (timelineActive) applyTimelineTrack(output);
+      else setPreparedScene(output);
+      const warning = trackNotice(output);
+      if (warning) tell(warning);
+      else if (useClone && !output?.file) tell('当前播报文案没有可使用已选音色的内容。');
       setPlaying(true);
     }, true);
   }
   function toggleTimelineSound() {
     const muted = !timelineMuted;
     setTimelineMuted(muted);
-    if (!useClone || timelineAudio || !anyAudibleSegment()) return;
+    if (!(usePreparedVoice || audioFile || appliedQueue || needsLocalSystemTrack) || timelineAudio || !anyAudibleSegment()) return;
     if (muted && playbackPreparation.current && cancelVoicePreparation()) setPlaying(true);
     if (!muted && playing) {
       setPlaying(false);
@@ -695,12 +884,20 @@ export default function App() {
     if (cancelVoicePreparation()) return;
     if (playing) { setPlaying(false); return; }
     if (previewDuration <= 0) return;
+    if (timelineActive && previewDuration > MAX_TIMELINE_SECONDS) {
+      tell('连续报站超过 20 分钟。请缩短区间或冷却时间，或提高 LED 滚动速度。');
+      return;
+    }
     if (!state.loop && timeRef.current >= previewDuration) seek(0);
-    const needsClone = useClone && (timelineActive ? !timelineMuted && anyAudibleSegment() : state.sound && state.volume > 0);
+    const needsVoice = usePreparedVoice && (timelineActive ? !timelineMuted && anyAudibleSegment() : state.sound && state.volume > 0);
     const needsTrack = timelineActive
-      ? !timelineAudio && Boolean(audioFile || appliedQueue || needsClone)
-      : needsClone && !clonedScene;
+      ? !reusableTrack(timelineAudio) && !timelineMuted && anyAudibleSegment() &&
+        Boolean(audioFile || appliedQueue || needsVoice || needsLocalSystemTrack)
+      : needsVoice && !reusableTrack(readyScene);
     if (!needsTrack) {
+      if (playbackSound && playbackVolume > 0 && audioRef.current) {
+        alignPreviewAudio(audioRef.current, timeRef.current, true);
+      }
       setPlaying(true);
       return;
     }
@@ -718,7 +915,6 @@ export default function App() {
   }
   function editTimeline(next: TimelineSegment[]) {
     setPlaying(false);
-    seek(Math.min(position, getTimelineDuration(next)));
     setProjectTimeline({ mode: 'timeline', segments: next });
   }
   function openTimelineEditor() {
@@ -726,7 +922,33 @@ export default function App() {
     editor?.scrollIntoView({ block: 'start' });
     editor?.focus({ preventScroll: true });
   }
-  function changePreset(id: string) { setState(s => selectPreset(s, id)); seek(0); }
+  function changePreset(id: string) {
+    if (getPreset(id).line !== line.id && segments.length) {
+      setPendingPreset(id);
+      return;
+    }
+    setState(s => selectPreset(s, id)); seek(0);
+  }
+  function switchProjectRoute(rebuild: boolean) {
+    if (!pendingPreset) return;
+    const next = selectPreset(state, pendingPreset);
+    if (rebuild) {
+      const stops = getOrderedRouteStations(next);
+      setProjectTimeline(current => ({ ...current, segments: buildTimelineSegments(next, stops[0]?.zh, stops.at(-1)?.zh) }));
+    }
+    setPlaying(false);
+    setState(next); seek(0); setPendingPreset(null);
+    tell(rebuild ? '已按新线路停靠站重建分镜。' : '已保留原有分镜，可在整线分镜检查中查看不匹配的站点。');
+  }
+  function jumpToCheckedSegment(index: number) {
+    if (!playbackSegments[index]) return;
+    setExportOpen(false); setPlaying(false); changeMobileView('preview');
+    seek(getTimelineDuration(playbackSegments.slice(0, index)));
+    requestAnimationFrame(() => {
+      openTimelineEditor();
+      document.querySelectorAll<HTMLButtonElement>('#timeline-editor .tl-rail > button')[index]?.focus({preventScroll:true});
+    });
+  }
   function editOrdinaryTemplate(key: keyof OrdinaryAnnouncementTemplates, value: string) {
     setState(current => ({
       ...current,
@@ -808,11 +1030,11 @@ export default function App() {
     projectOperation.current = true;
     setProjectBusy(true);
     try {
-      const library = appliedQueue?.library ?? await audioWorkbench.current?.snapshot();
-      const used = new Set(library?.queue.map(item => item.assetId));
+      const library = appliedQueue?.library ?? await (audioWorkbench.current?.snapshot() ?? readWorkbenchSnapshot());
+      const used = referencedAudioAssetIds(library?.queue ?? []);
       const packagedLibrary = library && (library.queue.length || appliedQueue)
-        ? { queue: library.queue, assets: library.assets.filter(asset => used.has(asset.id)) } : null;
-      const blob = createProjectPackage({
+        ? { ...library, assets: library.assets.filter(asset => used.has(asset.id)) } : null;
+      const blob = await createPortableProjectPackage({
         state, audioFile, videoFile, exportSettings, library: packagedLibrary, queueApplied: Boolean(appliedQueue),
         timeline: projectTimeline.segments, mode: projectTimeline.mode,
       });
@@ -835,9 +1057,11 @@ export default function App() {
         const nextTimeline = readTimelineProject(next);
         const queueNotice = next.library ? '已导入的素材会保留，当前音频队列将替换为项目内的队列。' : '';
         if (!window.confirm(`载入「${file.name}」将替换当前场景、分镜及其音视频。${queueNotice}确定继续吗？`)) return;
+        await restorePronunciationClips(next);
         if (next.library) {
-          if (!audioWorkbench.current) throw new Error('音频工作台尚未就绪，请稍后重新导入。');
-          await audioWorkbench.current.restoreProjectQueue(next.library);
+          const api = audioWorkbench.current;
+          if (api) await api.restoreProjectQueue(next.library);
+          else await restoreWorkbenchSnapshot(next.library);
         }
         setPlaying(false);
         seek(0);
@@ -872,20 +1096,28 @@ export default function App() {
     const controller = new AbortController(); abortRef.current = controller; setProgress(0);
     try {
       let exportAudio=sceneAudioFile;
+      let exportTimeline: readonly TimelineSegment[] | undefined;
+      let warning = '';
       if (timelineActive) {
         setExportStage('正在准备分镜音轨');
-        exportAudio = timelineAudio ? timelineAudio.file : (await prepareTrack(controller.signal, setExportStage))?.file ?? null;
-      } else if (useClone && state.sound) {
-        setExportStage('正在准备 AI 报站音轨');
-        exportAudio = clonedScene?.file ?? (await prepareTrack(controller.signal, setExportStage))?.file ?? null;
-      } else if(appliedQueue&&state.sound){setExportStage('正在准备当前场景音源');exportAudio=resolveAudioQueue(appliedQueue.library.queue,queueContext).length?await renderAudioQueue(appliedQueue.library.assets,appliedQueue.library.queue,controller.signal,undefined,queueContext):null;}
+        const track = reusableTrack(timelineAudio) ?? await prepareTrack(controller.signal, setExportStage);
+        exportAudio = track?.file ?? null;
+        exportTimeline = track?.schedule?.segments ?? playbackSegments;
+        warning = trackNotice(track);
+      } else if (usePreparedVoice && state.sound) {
+        setExportStage(useMixedQueue ? '正在准备混合播报音轨' : '正在准备 AI 报站音轨');
+        const track = reusableTrack(readyScene) ?? await prepareTrack(controller.signal, setExportStage);
+        exportAudio = track?.file ?? null;
+        warning = trackNotice(track);
+      } else if(appliedQueue&&state.sound){setExportStage('正在准备当前场景音源');exportAudio=resolveAudioQueue(appliedQueue.library.queue,liveQueueContext).length?await renderAudioQueue(appliedQueue.library.assets,appliedQueue.library.queue,controller.signal,undefined,liveQueueContext):null;}
       setVoiceProgress(null);
-      const blob = await exportVideo({ state: { ...state }, timeline: timelineActive ? segments : undefined,
-        scope, audioFile:exportAudio, videoFile, settings:exportSettings,
+      const { exportVideo } = await import('./export');
+      const blob = await exportVideo({ state: { ...state }, timeline: exportTimeline,
+        scope, audioFile:exportAudio, videoFile, settings:exportSettings, loopAudio: usePreparedVoice ? false : undefined,
         signal: controller.signal, onProgress: (value, stage) => { setProgress(value); setExportStage(stage); } });
       const title = timelineActive ? '连续报站' : state.nextStation.replace(/[\\/:*?"<>|]/g,'');
       saveBlob(blob, `上海地铁-${state.presetId}-${title}-${scope}.${VIDEO_EXPORT_FORMAT.toLowerCase()}`);
-      tell(`${VIDEO_EXPORT_FORMAT} 已生成并开始下载`); setExportOpen(false);
+      tell(`${VIDEO_EXPORT_FORMAT} 已生成并开始下载${warning ? `。${warning}` : ''}`); setExportOpen(false);
     } catch (err) { tell(controller.signal.aborted ? '已取消导出' : err instanceof Error ? err.message : '导出失败'); }
     finally { setVoiceProgress(null); setProgress(null); abortRef.current = null; }
   }
@@ -895,12 +1127,31 @@ export default function App() {
     if (abortRef.current) abortRef.current.abort();
     else cancelVoicePreparation();
   }}/>;
+  const queuePlaybackStatus = useMixedQueue || mixedSceneQueue
+    ? preparingTimeline ? '正在准备混合音轨…'
+      : mixedQueueNotice ? mixedQueueNotice
+      : (timelineActive ? timelineAudio : readyScene) ? '混合队列已就绪' : '已开启 AI 补读，播放时准备'
+    : timelineActive ? (timelineAudio ? '已按各段站点和阶段准备' : '播放时按各段站点和阶段准备')
+    : queueAudio.status === 'preparing' ? '正在准备音源…'
+      : queueAudio.status === 'empty' ? '无可用片段，保持静音'
+      : queueAudio.status === 'error' ? queueAudio.error : '已就绪，随报站阶段与站点自动切换';
 
-  return <div className="app-shell" data-mobile-view={mobileView}>
+  return <LedColorPreviewProvider><div className="app-shell" data-mobile-view={mobileView}>
     <div ref={workbench}>
     <header className="topbar">
       <div className="brand"><span className="brand-mark"><TrainFront size={23}/></span><span>沪上 <b>PIS</b><small>SHANGHAI METRO STUDIO</small></span><span className="version-tag">BETA 0.2</span></div>
-      <div className="project-title"><span className="project-dot"/>我的报站场景 <ChevronDown size={14}/>{autosaveAvailable && <span className="saved"><Check size={12}/> 自动保存</span>}</div>
+      <ScenePicker segments={segments} active={timelineActive} frameId={displayedSegment?.id} station={state.nextStation}
+        saved={autosaveAvailable} onSelect={(mode, id) => {
+          setPlaying(false);
+          if (playbackPreparation.current) cancelVoicePreparation();
+          if (mode === 'timeline' && timelineActive) {
+            const index = id ? playbackSegments.findIndex(s => s.id === id) : 0;
+            seek(getTimelineDuration(playbackSegments.slice(0, Math.max(0, index))));
+          } else {
+            scenePickerTarget.current = id ?? null;
+            changePlaybackMode(mode);
+          }
+        }}/>
       <nav className="top-actions">
         <button className="text-button" onClick={() => setShowSources(true)}><BookOpen size={16}/><span>车型资料</span></button>
         <button className="icon-button" aria-label="导入项目" title="导入 JSON 或完整项目包" disabled={projectBusy} onClick={() => projectInput.current?.click()}><FolderOpen size={18}/></button>
@@ -973,10 +1224,10 @@ export default function App() {
                   value={state.serviceHoldBackground ?? HOLD_TEXT_STYLE.background} onChange={e => update({serviceHoldBackground:e.target.value})}/></Field>
               </div>
             </div>}
-            <Field label="车站名称" hint="可输入任意站名，开头和结尾的空格会原样保留。"><input aria-label="车站名称" list="stations" value={state.nextStation} maxLength={100} onChange={e => { const value=e.target.value;const s = stationOptions.find(s => s.zh === value.trim()); update({nextStation:value, ...(s ? {nextStationEn:`${value.match(/^\s*/)?.[0] ?? ''}${s.en}${value.match(/\s*$/)?.[0] ?? ''}`} : stationOptions.some(s=>s.zh===state.nextStation.trim())?{nextStationEn:''}:{})}); }}/><datalist id="stations">{stationOptions.map(s => <option value={s.zh} key={s.zh}/>)}</datalist></Field>
+            <Field label="车站名称" hint={line.id === '16' ? '候选仅列本次列车的停靠站，也可输入自定义站名。' : '可输入任意站名，开头和结尾的空格会原样保留。'}><input aria-label="车站名称" list="stations" value={state.nextStation} maxLength={100} onChange={e => { const value=e.target.value;const s = stationOptions.find(s => s.zh === value.trim()); update({nextStation:value, ...(s ? {nextStationEn:`${value.match(/^\s*/)?.[0] ?? ''}${s.en}${value.match(/\s*$/)?.[0] ?? ''}`} : stationOptions.some(s=>s.zh===state.nextStation.trim())?{nextStationEn:''}:{})}); }}/><datalist id="stations">{stationSuggestions.map(s => <option value={s.zh} key={s.zh}/>)}</datalist></Field>
             <Field label="英文站名"><input aria-label="英文站名" value={state.nextStationEn} maxLength={160} onChange={e => update({nextStationEn:e.target.value})}/></Field>
-            <Field label="换乘信息模式" hint="下一站报站自动加入换乘提示；14、15、18号线放在开门提示前，其他线路放在其后。"><select aria-label="换乘信息模式" value={state.transferMode??'auto'} onChange={e=>update({transferMode:e.target.value as StudioState['transferMode']})}><option value="auto">按当前站自动识别</option><option value="custom">手动编辑换乘线路</option><option value="off">关闭换乘提示</option></select></Field>
-            {state.transferMode==='custom'&&<Field label="自定义换乘线路" hint="填写线路编号，如2,4,9；自动排除本线路、重复编号。"><input aria-label="自定义换乘线路" maxLength={160} value={state.transferLines??''} onChange={e=>update({transferLines:e.target.value})}/></Field>}
+            <Field label="换乘信息模式" hint="走字屏在下一站预告时显示换乘。AI 在下一站和到站时都可播报，混合队列也使用这里的线路设置。"><select aria-label="换乘信息模式" value={state.transferMode??'auto'} onChange={e=>update({transferMode:e.target.value as StudioState['transferMode']})}><option value="auto">按当前站自动识别</option><option value="custom">手动编辑换乘线路</option><option value="off">关闭换乘提示</option></select></Field>
+            {state.transferMode==='custom'&&<Field label="自定义换乘线路" hint="支持「2,4,9」「2号线、4号线」和「Line 2, Line 4」。自动排除本线路和重复编号。"><input aria-label="自定义换乘线路" maxLength={160} value={state.transferLines??''} onChange={e=>update({transferLines:e.target.value})}/></Field>}
             {state.transferMode!=='off'&&<p className="inline-note">{transferSummary || '当前站无已识别的地铁换乘线路。'}</p>}
             <Field label="相邻站模式" hint="手动模式可同时修改报站车站前后两站，适用于所有线路。"><select aria-label="相邻站模式" value={state.neighborMode??'auto'} onChange={e=>setNeighborMode(e.target.value as 'auto'|'custom')}><option value="auto">按线路自动匹配</option><option value="custom">手动编辑相邻站</option></select></Field>
             {customNeighbors&&<div className="neighbor-panel">
@@ -1047,7 +1298,10 @@ export default function App() {
             </Field>}
             <div className="section-divider"/>
             <div className="section-title"><Clock3 size={17}/><h3>动画与时间</h3></div>
-            <Field label={`动画时长 · ${state.duration} 秒`} hint={previewDuration > state.duration ? `预览已延长至 ${previewDuration} 秒，以播完老老八的各段文案。自定义导出使用上方时长。` : '用于预览时间轴和自定义导出。'}><input aria-label="动画时长" type="range" min={3} max={120} value={state.duration} onChange={e => update({duration:+e.target.value})}/><div className="range-ends"><span>3 秒</span><span>120 秒</span></div></Field>
+            <Field label={`动画时长 · ${state.duration} 秒`} hint={timelineActive
+              ? '该设置用于单场景。连续报站按各分镜的画面、声音与冷却时间计时。'
+              : previewDuration > state.duration ? `预览已延长至 ${previewDuration} 秒，以播完当前内容。自定义导出使用上方时长。`
+              : '用于预览时间轴和自定义导出。'}><input aria-label="动画时长" type="range" min={3} max={120} value={state.duration} onChange={e => update({duration:+e.target.value})}/><div className="range-ends"><span>3 秒</span><span>120 秒</span></div></Field>
             <Field label="连接处滚动速度（px/s）"><NumericInput label="滚动速度" value={state.speed} min={1} max={800} onChange={speed=>update({speed})}/></Field>
             <Field label="电视滚动速度（px/s）"><NumericInput label="电视滚动速度" value={state.tvSpeed ?? state.speed} min={1} max={800} onChange={tvSpeed=>update({tvSpeed})}/></Field>
             <Field label="背靠背滚动速度（px/s）"><NumericInput label="背靠背滚动速度" value={state.backToBackSpeed ?? state.speed} min={1} max={800} onChange={backToBackSpeed=>update({backToBackSpeed})}/></Field>
@@ -1113,7 +1367,12 @@ export default function App() {
             <div className="setting-row">
               <span>LED 段间停顿<small>单行每段出屏后留白。双行等两行都出屏再停顿。</small></span>
               <Toggle checked={marqueePause.enabled} label="LED 段间停顿"
-                onChange={() => { update({marqueePauseEnabled:!marqueePause.enabled}); seek(0); }}/>
+                onChange={() => {
+                  const enabled = !marqueePause.enabled;
+                  update({ marqueePauseEnabled: enabled,
+                    ...(enabled && marqueePause.seconds === 0 ? { marqueePauseSeconds: 1 } : {}) });
+                  seek(0);
+                }}/>
             </div>
             {marqueePause.enabled && <Field label="段间停顿时长（秒）">
               <NumericInput label="段间停顿时长" min={.1} max={10} value={marqueePause.seconds}
@@ -1128,8 +1387,8 @@ export default function App() {
             </div>}
             <div className="display-options">
               <Field label="LED 文字颜色" hint="选色后，连接处和背靠背屏的中英文会一起换色。">
-                <input type="color" aria-label="LED 文字颜色" value={ledTextColor}
-                  onChange={e => update({ledTextColor:e.target.value})}/>
+                <LedColorInput label="LED 文字颜色" field="ledTextColor" value={ledTextColor}
+                  onCommit={ledTextColor => update({ledTextColor})}/>
               </Field>
               {state.ledTextColor
                 ? <button className="text-button" onClick={() => update({ledTextColor:undefined})}><RotateCcw size={13}/>恢复默认文字颜色</button>
@@ -1137,7 +1396,8 @@ export default function App() {
             </div>
             <Field label="开门箭头位置" hint="选择“无”时文字使用整行。其他位置均在两端预留箭头空间。"><select aria-label="开门箭头位置" value={state.arrowPosition} onChange={e => update({arrowPosition:e.target.value as StudioState['arrowPosition']})}><option value="left">屏幕左侧</option><option value="right">屏幕右侧</option><option value="both">屏幕两侧</option><option value="hidden">隐藏箭头（保留位置）</option><option value="none">无（文字占满全宽）</option></select></Field>
             <Field label="箭头颜色" hint="将箭头显示方式设为常亮即可即时查看选色。">
-              <input type="color" aria-label="箭头颜色" value={state.arrowColor || arrowDefaults.arrowColor} onChange={e=>update({arrowColor:e.target.value})}/>
+              <LedColorInput label="箭头颜色" field="arrowColor" value={state.arrowColor || arrowDefaults.arrowColor}
+                onCommit={arrowColor => update({arrowColor})}/>
             </Field>
             <details className="advanced-panel display-options"><summary>箭头外观</summary>
               <div className="arrow-dimensions">{(Object.keys(arrowDimensionLabels) as ArrowDimension[]).map(key =>
@@ -1210,28 +1470,47 @@ export default function App() {
               onEdit={editAiTemplate} onReset={resetAiTemplates}/>
             {IS_PAGES_BUILD && <p className="inline-note">本地版可生成 AI 报站。网页版可导入生成的 WAV，随预览与 WebM 播放。</p>}
             {!IS_PAGES_BUILD && (!voiceStatus.configured || voiceStatus.status === 'error') && <button type="button" className="text-button" onClick={() => void refreshVoiceStatus()}>刷新 AI 语音服务状态</button>}
-            <VoiceClonePanel onProfilesChange={applyVoiceProfiles} status={voiceStatus}/>
-            {voiceEngine === 'clone' && !useClone && <p className="inline-note">当前使用导入音源或已应用队列。移除当前音源即可使用 AI 自动播报。</p>}
-            {useClone && <>
-              <p className="inline-note">自动生成已选音色的语言。参考音色保存在此浏览器，生成的音轨可随本地视频导出。</p>
-              {timelineActive && <button className="button secondary full-width" type="button"
-                disabled={preparingTimeline || !hasVoiceProfile || !segments.length || !anyAudibleSegment()}
-                onClick={() => void fitTimelineToAiVoice()}>按 AI 音轨延长分镜</button>}
-              <button className="text-button" type="button" disabled={preparingTimeline || !hasVoiceProfile || (timelineActive && !anyAudibleSegment())}
-                onClick={() => void downloadCloneAudio()}><Download size={14}/>下载 AI 播报 WAV</button>
+            {voiceEngine === 'clone' && !usePreparedVoice && <p className="inline-note">当前使用导入音源或已应用队列。移除当前音源即可使用 AI 自动播报。</p>}
+            {usePreparedVoice && <>
+              <p className="inline-note">{useMixedQueue ? '按队列顺序播放录音，用所选音色补读站名、换乘线路和开门提示。' : '自动生成已选音色的语言。参考音色保存在此浏览器，生成的音轨可随本地视频导出。'}</p>
+              <button className="text-button" type="button" disabled={preparingTimeline || (!useMixedQueue && !hasVoiceProfile) || (timelineActive && !anyAudibleSegment())}
+                onClick={() => void downloadCloneAudio()}><Download size={14}/>{useMixedQueue ? '下载混合播报 WAV' : '下载 AI 播报 WAV'}</button>
             </>}
             <Field label={`音量 · ${Math.round(state.volume * 100)}%`}><input aria-label="音量" aria-valuetext={`${Math.round(state.volume * 100)}%`} type="range" min={0} max={1} step={.05} value={state.volume} onChange={e => update({volume:+e.target.value})}/></Field>
             <button className="audio-drop" onClick={() => audioInput.current?.click()}><FileUp size={24}/><strong>{appliedQueue?'已使用分阶段播报队列':audioFile ? audioFile.name : '导入实车播报音源'}</strong><span>MP3 / WAV / M4A / OGG · 最大 100 MB</span></button>
             {(audioFile||appliedQueue) && <button className="text-button remove-audio" onClick={() => {setAudioFile(null);setAppliedQueue(null); tell('已移除音源');}}><X size={14}/>移除音源</button>}
-            <button className="button secondary full-width" disabled={useClone && !timelineActive && !state.sound}
-              onClick={timelineActive || useClone ? togglePlay : previewVoice}><Headphones size={16}/>{timelineActive || useClone
-                ? playing ? '暂停试听' : preparingTimeline ? '取消准备声音' : timelineActive ? '试听连续报站' : '试听 AI 报站'
+            <button className="button secondary full-width" disabled={usePreparedVoice && !timelineActive && !state.sound}
+              onClick={timelineActive || usePreparedVoice ? togglePlay : previewVoice}><Headphones size={16}/>{timelineActive || usePreparedVoice
+                ? playing ? '暂停试听' : preparingTimeline ? '取消准备声音' : timelineActive ? '试听连续报站' : useMixedQueue ? '试听混合播报' : '试听 AI 报站'
                 : appliedQueue ? '试听当前队列' : audioFile ? '试听导入音源' : '试听系统语音'}</button>
 
-            {appliedQueue&&<p data-testid="queue-audio-status" className="inline-note" role="status">{phaseQueueName} · {queueAudio.status==='preparing'?'正在准备音源…':queueAudio.status==='empty'?'无可用片段，保持静音':queueAudio.status==='error'?queueAudio.error:'已就绪，随报站阶段与站点自动切换'}</p>}
-            <div className="preset-note sound-note"><Info size={16}/><p>首版未附上海地铁原车录音。独立系统语音仅供试听。{IS_PAGES_BUILD ? '网页可将实录随 WebM 导出。站点替代语音合成需要本地版。' : '工作台的站点替代语音会合成 WAV，与实录一样可随 MP4 导出。'}<br/>JSON 保存场景和分镜参数。选择「保存项目包」可一并带走音源、自定义电视视频和播报队列。</p></div>
+            {appliedQueue&&<p data-testid="queue-audio-status" className="inline-note" role="status">{phaseQueueName} · {queuePlaybackStatus}</p>}
+            <div className="preset-note sound-note"><Info size={16}/><p>首版未附上海地铁原车录音。{IS_PAGES_BUILD ? '网页可将实录随 WebM 导出，系统语音仅供试听。站点替代语音合成需要本地版。' : '本地版可将连续报站的系统语音、队列替代语音和实录随 MP4 导出。单场景独立系统语音仅供试听。'}<br/>JSON 保存场景和分镜参数。选择「保存项目包」可一并带走音源、自定义电视视频和播报队列。</p></div>
           </>}
-          <div hidden={tab!=='sound'}><AudioWorkbench ref={audioWorkbench} line={line.id} presetId={preset.id} context={queueContext} phaseContexts={queueContexts} stationOptions={stationOptions} onApply={(file:File|null,library:AudioLibraryState)=>{setAppliedQueue({library,context:queueContext,file});setAudioFile(null);seek(0);update({sound:true});tell('两阶段队列已应用，播放和MP4随当前场景自动选择。');}} onNotice={tell}/></div>
+          {soundVisited && <div hidden={tab!=='sound'}>
+            <Suspense fallback={<p role="status">正在载入音色编辑…</p>}>
+              <VoiceClonePanel onProfilesChange={applyVoiceProfiles} status={voiceStatus} active={tab === 'sound' && (!mobileLayout || mobileView === 'settings')}/>
+            </Suspense>
+            <Suspense fallback={<p role="status">正在载入车站发音卡…</p>}>
+              <StationPronunciationPanel state={previewState} profiles={voiceProfiles} active={tab === 'sound' && (!mobileLayout || mobileView === 'settings')}
+                onChange={pronunciations => update({pronunciations})}/>
+            </Suspense>
+            <Suspense fallback={<p role="status">正在载入音频工作台…</p>}><AudioWorkbench ref={audioWorkbench} line={line.id} presetId={preset.id} context={workbenchContext}
+            phaseContexts={workbenchPhases} stationOptions={stationSuggestions} voiceProfiles={voiceProfiles}
+            onOpen={() => {
+              if (!timelineActive) return;
+              setPlaying(false);
+              if (playbackPreparation.current) cancelVoicePreparation();
+            }}
+            onApply={(file, library, result) => {
+              const mixed = library.aiSupplement?.[workbenchContext.phase] && result
+                ? { profiles: voiceProfiles, missing: result.missing, retryable: result.retryable } : undefined;
+              setAppliedQueue({ library, context: workbenchContext, file, mixed });
+              setPlaying(false); setAudioFile(null);
+              // The new queue invalidates prepared audio durations. Keep the editor on this segment.
+              seek(timelineFrame ? getTimelineDuration(visualSchedule.segments.slice(0, timelineFrame.index)) : 0);
+              update({ sound: true });
+            }} onNotice={tell}/></Suspense></div>}
         </div>
         <div className="sidebar-footer"><span className="status-dot"/>本地工作区<span>无需登录 · 离线编辑</span></div>
       </aside>
@@ -1244,7 +1523,7 @@ export default function App() {
             <span className="mobile-model"><i style={{background:line.color}}/>{preset.id}</span>
           </div>
           <div className="preview-tools">
-            <span className={`running-state ${playing ? 'running' : ''}`} role={preparingTimeline && !voiceProgress ? 'status' : undefined}><i/>{preparingTimeline ? '正在准备声音' : playing ? '正在播放' : '已暂停'}</span>
+            <span className={`running-state ${playing ? 'running' : ''}`} role={preparingTimeline && !voiceProgress || coolingDown ? 'status' : undefined}><i/>{preparingTimeline ? '正在准备声音' : coolingDown ? '切换冷却中' : playing ? '正在播放' : '已暂停'}</span>
             <button className={`icon-button ${inspector ? 'active' : ''}`} aria-label="显示场景信息" title="显示场景信息" onClick={() => setInspector(!inspector)}><SlidersHorizontal size={16}/></button>
           </div>
         </div>
@@ -1290,8 +1569,12 @@ export default function App() {
           </div>
           {inspector && <aside className="inspector"><div className="inspector-heading"><Radio size={16}/><h3>场景信息</h3></div><div className="train-illustration"><div className="mini-train" style={{'--line-color':line.color} as React.CSSProperties}><div className="train-windows"><i/><i/><i/><i/></div><div className="train-stripe"/><div className="train-wheels"><i/><i/></div></div><div className="track"/></div><div className="inspector-train"><span className="line-pill" style={{background:line.color}}>{line.name}</span><h2>{preset.line === '22' ? preset.name : preset.id}</h2><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'}</p><small className="train-alias">{preset.alias}</small></div><dl className="info-list">{state.displayPresetId && <div><dt>屏幕样式</dt><dd>{getLine(displayPreset.line).name} · {displayPreset.name}</dd></div>}<div><dt>行车方向</dt><dd>{state.direction}</dd></div><div><dt>{previewState.phase==='arriving'?'到站':'下一站'}</dt><dd>{previewState.nextStation || '—'}</dd></div><div><dt>开门方向</dt><dd>{previewState.doorSide === 'right' ? '右侧' : '左侧'}{previewState.doorSide === 'right' ? <ArrowRight size={12}/> : <ArrowLeft size={12}/>}</dd></div><div><dt>动画时长</dt><dd>{previewDuration} 秒</dd></div><div><dt>音源</dt><dd>{!previewState.sound ? '已静音' : appliedQueue ? previewState.phase === 'arriving' ? '到站播报队列' : '预备播报队列' : audioFile ? '导入音源' : useClone ? 'AI 克隆语音' : '系统语音试听'}</dd></div></dl><div className="inspector-divider"/><span className="tiny-label">当前滚动文案</span><p className="message-preview">{buildMessage(previewState)}</p><button className="inspector-link" onClick={timelineActive ? openTimelineEditor : openMessageEditor}>{timelineActive ? '编辑分镜' : '编辑完整文案'}<ChevronRight size={13}/></button><div className="fidelity-label"><span/>雏形模拟<span>{displayPreset.gangwayDisplay === 'none' ? 'EARLY · NO LED' : displayPreset.gangwayDisplay === 'unverified' ? 'PIS · UNVERIFIED' : displayPreset.style === 'paper' ? 'PAPER + LED' : displayPreset.style === 'dots' ? 'DOT + LED' : 'LCD + LED'}</span></div></aside>}
         </div>
-        {timelineActive && <TimelineEditor state={state} segments={segments} activeIndex={timelineFrame?.index ?? -1}
-          onChange={editTimeline} onSeek={seek}/>}
+        {timelineActive && <TimelineEditor state={state} segments={segments} playbackSegments={playbackSegments}
+          activeIndex={timelineFrame?.index ?? -1} playing={playing} cooldown={cooldown}
+          onCooldownChange={value => update({ timelineCooldownSeconds: value })} onChange={editTimeline} onSeek={seek}/>}
+        {timelineActive && <Suspense fallback={<p role="status">正在载入分镜检查…</p>}>
+          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={jumpToCheckedSegment}/>
+        </Suspense>}
         <div className="bottom-line"><span>SHANGHAI METRO PIS STUDIO</span><button onClick={() => setShowSources(true)}><CircleHelp size={12}/>使用说明与资料</button><span>每一站，都有自己的故事。</span></div>
       </main>
     </div>
@@ -1306,6 +1589,8 @@ export default function App() {
     {voiceGenerationNotice && !activeDialog && <div className="ai-generation-floating">{voiceGenerationNotice}</div>}
     {notice && <div className="toast" role="status"><Info size={17}/>{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={15}/></button></div>}
     {focus && <div className="modal-backdrop" onClick={() => setFocus(null)}><section ref={dialog} role="dialog" aria-modal="true" aria-label="单屏放大" className="focus-modal" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">FOCUSED PREVIEW</span><h2>{scopeNames[focus]}</h2></div><button className="icon-button" aria-label="关闭放大" onClick={() => setFocus(null)}><X size={20}/></button></div>{voiceGenerationNotice && <div className="ai-generation-in-dialog">{voiceGenerationNotice}</div>}<Screen state={previewState} time={previewTime} scope={focus} video={video}/><div className="focus-footer"><button className="button secondary" onClick={togglePlay}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? '暂停' : '播放'}</button><span>{formatTime(position)} / {formatTime(previewDuration)}</span><button className="button primary" onClick={() => {setScope(focus); setFocus(null); setExportOpen(true);}}><Download size={15}/>导出此屏幕</button></div></section></div>}
+    {pendingPreset && <RouteChangeDialog state={selectPreset(state, pendingPreset)} segments={segments} panelRef={dialog}
+      onCancel={() => setPendingPreset(null)} onKeep={() => switchProjectRoute(false)} onRebuild={() => switchProjectRoute(true)}/>}
     {exportOpen && <div className="modal-backdrop" onClick={() => { if (progress === null) setExportOpen(false); }}>
       <section ref={dialog} role="dialog" aria-modal="true" aria-label="导出视频" className="export-modal" onClick={e => e.stopPropagation()}>
         <div className="modal-heading">
@@ -1314,44 +1599,22 @@ export default function App() {
         </div>
         {voiceGenerationNotice && <div className="ai-generation-in-dialog">{voiceGenerationNotice}</div>}
         <div className="export-mini"><Screen state={previewState} time={previewTime} scope={scope} video={video}/></div>
-        <fieldset className="export-options" disabled={progress !== null}>
-          <Field label="导出画面">
-            <select aria-label="导出画面" value={scope} onChange={e => setScope(e.target.value as ScreenScope)}>
-              {Object.entries(scopeNames).map(([key,name]) => <option value={key} key={key}>{name}</option>)}
-            </select>
-          </Field>
-          {timelineActive ? <p className="export-note">按分镜时长导出</p> : <Field label="导出时长模式">
-            <select aria-label="导出时长模式" value={exportSettings.durationMode} onChange={e => {
-              const durationMode = e.target.value as ExportSettings['durationMode'];
-              setExportSettings(current => ({...current, durationMode}));
-            }}>
-              <option value="adaptive">自适应</option>
-              <option value="custom">自定义</option>
-            </select>
-          </Field>}
-          {!timelineActive && exportSettings.durationMode === 'custom' && <Field label="自定义导出时长（秒）">
-            <NumericInput label="自定义导出时长" min={EXPORT_LIMITS.customDuration.min} max={EXPORT_LIMITS.customDuration.max}
-              value={state.duration} onChange={duration => update({duration})}/>
-          </Field>}
-          <div className="export-quality">
-            <Field label="导出帧率（FPS）">
-              <NumericInput label="导出帧率" min={EXPORT_LIMITS.fps.min} max={EXPORT_LIMITS.fps.max} step={1}
-                value={exportSettings.fps} onChange={fps => setExportSettings(current => ({...current, fps}))}/>
-            </Field>
-            <Field label="视频码率（Mbps）">
-              <NumericInput label="视频码率" min={EXPORT_LIMITS.bitrate.min} max={EXPORT_LIMITS.bitrate.max}
-                value={exportSettings.bitrateMbps} onChange={bitrateMbps => setExportSettings(current => ({...current, bitrateMbps}))}/>
-            </Field>
-          </div>
-        </fieldset>
+        <Suspense fallback={<p role="status">正在载入导出设置…</p>}>
+          <VideoExportOptions busy={progress !== null} scope={scope} setScope={setScope} scopeNames={scopeNames}
+            timelineActive={timelineActive} exportSettings={exportSettings} setExportSettings={setExportSettings}
+            duration={state.duration} onDuration={duration => update({duration})}/>
+        </Suspense>
+        {timelineActive && <Suspense fallback={<p role="status">正在检查分镜…</p>}>
+          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={jumpToCheckedSegment} exporting busy={progress !== null}/>
+        </Suspense>}
         <div className="export-facts">
           <span>{IS_PAGES_BUILD ? 'WebM · 浏览器录制' : 'MP4 · H.264'}</span>
           <span>{getScreenSize(scope,state).width} × {getScreenSize(scope,state).height}</span>
-          <span>{!timelineActive && exportSettings.durationMode === 'adaptive' ? '约 ' : ''}{Number(exportDuration.toFixed(2))} 秒 · {exportSettings.fps} FPS</span>
+          <span>{timelineActive && !timelineAudio && anyAudibleSegment() && (audioFile || appliedQueue || useClone || needsLocalSystemTrack) ? '音轨准备前至少 ' : !timelineActive && exportSettings.durationMode === 'adaptive' ? '约 ' : ''}{Number(exportDuration.toFixed(2))} 秒 · {exportSettings.fps} FPS</span>
         </div>
         <p className="export-note">
           {!timelineActive && exportSettings.durationMode === 'adaptive' && <>文字滚动一遍，启用的音源也播完一遍。<br/></>}
-          {timelineActive ? segments.length ? `${segments.length} 个分镜，按顺序录制。${audioFile || appliedQueue || useClone && anyAudibleSegment() ? '音轨按各段设置混合。' : '本次静音导出。'}` : '请先添加至少一个分镜。'
+          {timelineActive ? segments.length ? `${segments.length} 个分镜，按顺序录制。${!anyAudibleSegment() ? '本次静音导出。' : needsLocalSystemTrack ? '使用本地系统语音，合成后按实际播报时长录制。' : audioFile || appliedQueue || useClone ? '音轨按各段设置混合。' : '本次静音导出。'}` : '请先添加至少一个分镜。'
             : useClone && state.sound ? '导出时生成 AI 音轨。自适应时长按完整音轨计算。' : state.sound&&appliedQueue
             ? `${phaseQueueName} · ${activeAudioFile?`包含音频：${activeAudioFile.name}`:queueAudio.status==='empty'?'无可用片段，静音导出':'导出前会准备当前站音源'}`
             : state.sound && activeAudioFile ? `包含音频：${activeAudioFile.name}` : '静音导出'}
@@ -1371,6 +1634,6 @@ export default function App() {
         </div>
       </section>
     </div>}
-    {showSources && <div className="modal-backdrop" onClick={() => setShowSources(false)}><section ref={dialog} className="sources-modal" role="dialog" aria-modal="true" aria-label="车型资料与使用说明" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">REFERENCE LIBRARY</span><h2>车型资料与使用说明</h2></div><button className="icon-button" aria-label="关闭资料" onClick={() => setShowSources(false)}><X size={20}/></button></div><div className="sources-body"><p>这是可以继续迭代的雏形。屏幕结构以公开资料为参考，06C02/03 的黄色细点阵、绿色向下箭头和左视频右白底站名版式，已根据你提供的两张实拍校正。本轮已将其他车型的电视同步为用户指定共享模板；车型设备差异和逐帧时序按核验记录区分，不能据共享模板声称全车队实车版式一致。</p><h3>当前车型 · {preset.id}</h3><p>{preset.description}</p><a href={preset.source} target="_blank" rel="noreferrer">打开 {line.name} 车辆资料 ↗</a><p className="source-confidence">{preset.fidelity}</p><h3>车型别称</h3><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'} · {preset.nicknameStatus==='verified'?'制造商或运营方曾采用':preset.nicknameStatus==='community'?'民间常用称呼':'待核实'}</p><p>{TRAIN_NICKNAMES[preset.id]?.note}</p>{preset.nicknameSource&&<a href={preset.nicknameSource} target="_blank" rel="noreferrer">查看本车型别称来源 ↗</a>}<h3>6 号线的四种差异</h3><ul><li>06C01：早期不设车内 LED 或闪灯线路图。</li><li>06C02：纸质线路图，贯通道细笔画黄色点阵和绿色向下箭头。</li><li>06C03：单点闪灯线路图，贯通道黄色 LED。</li><li>06C04：LCD 动态线路图，黑玻璃内红色双行LED、绿色水平箭头，另有立柱背靠背屏。</li></ul><p><a href="https://2427junction.com/chinashanghai06.html" target="_blank" rel="noreferrer">AC14 车内实拍参考 ↗</a> · <a href="https://jtw.sh.gov.cn/xydt/20211022/c097055c569547889c743e9a944f29e9.html" target="_blank" rel="noreferrer">上海交委：移动电视新增报站文字 ↗</a></p><h3>18号线最新站序</h3><p>政府2026年1月19日资料确认北端为康文路，新增通南路、长江西路、爱辉路、呼兰路、康文路五站，当前预设采用31座已运营站。江杨南路不纳入该次已开通站序。</p><p><a href="https://www.shanghai.gov.cn/nw17239/20260119/3d0f7925181544e589f8894a94b787f7.html" target="_blank" rel="noreferrer">政府线路说明 ↗</a> · <a href="https://touch.shio.gov.cn/jsp/zfxw_detail.jsp?id=20251229191716154" target="_blank" rel="noreferrer">市新闻办英文站名 ↗</a></p><h3>使用方式</h3><ol><li>选线路和车型，输入下一站；已收录站名会自动补全英语。</li><li>动画中调节速度、时长与箭头位置，点击每个屏幕右上角放大。</li><li>声音页可编排预备和到站队列，设置站点条件；{IS_PAGES_BUILD ? '实录可进入视频。队列系统替代语音需要本地版，独立系统语音仅供试听。' : '实录与队列系统替代语音可进入视频，独立系统试听不录入。'}</li><li>导出整组或单屏 {VIDEO_EXPORT_FORMAT}。导出期间保持浏览器在前台。</li><li>屏幕宽度仅在手动保存的项目中记录，其他场景参数自动保存在此浏览器。音源与自定义视频不包含在项目文件中。</li></ol><h3>车型目录</h3><p>06C02/03采用用户实拍参考，其他车型的电视采用同一共享模板；右侧站名按当前参数完整显示，不复现拍摄刷新造成的缺字。普通单行版式按屏幕宽度分隔语言；双行中英文同速滚动、同时开始下一轮，所有车型可在动画页选择四种文字模式。箭头支持车型默认、常亮、闪烁、关闭，亮灭时长可分别设置；09A03/04按新图采用橙色双行和绿色常亮箭头。以下为首版提供按钮的车型，部分采用通用示意。逐车型核验记录见项目 docs/pis-audit-lines-1-9.md、docs/pis-audit-lines-10-18.md；不等同于全量现役清单。1—18号线已补全基础运营站表，5、10、11号线可选择支线路径；4号线单独选择内外圈和是否显示终点。历史版本英文拼写及实时运营时刻不在站表范围。</p><div className="source-preset-list">{PRESETS.map(p => <button key={p.id} className={p.id === preset.id ? 'selected' : ''} onClick={() => {changePreset(p.id); setShowSources(false);}}>{p.id}</button>)}</div></div></section></div>}
-  </div>;
+    {showSources && <div className="modal-backdrop" onClick={() => setShowSources(false)}><section ref={dialog} className="sources-modal" role="dialog" aria-modal="true" aria-label="车型资料与使用说明" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">REFERENCE LIBRARY</span><h2>车型资料与使用说明</h2></div><button className="icon-button" aria-label="关闭资料" onClick={() => setShowSources(false)}><X size={20}/></button></div><div className="sources-body"><p>这是可以继续迭代的雏形。屏幕结构以公开资料为参考，06C02/03 的黄色细点阵、绿色向下箭头和左视频右白底站名版式，已根据你提供的两张实拍校正。本轮已将其他车型的电视同步为用户指定共享模板；车型设备差异和逐帧时序按核验记录区分，不能据共享模板声称全车队实车版式一致。</p><h3>当前车型 · {preset.id}</h3><p>{preset.description}</p><a href={preset.source} target="_blank" rel="noreferrer">打开 {line.name} 车辆资料 ↗</a><p className="source-confidence">{preset.fidelity}</p><h3>车型别称</h3><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'} · {preset.nicknameStatus==='verified'?'制造商或运营方曾采用':preset.nicknameStatus==='community'?'民间常用称呼':'待核实'}</p><p>{TRAIN_NICKNAMES[preset.id]?.note}</p>{preset.nicknameSource&&<a href={preset.nicknameSource} target="_blank" rel="noreferrer">查看本车型别称来源 ↗</a>}<h3>6 号线的四种差异</h3><ul><li>06C01：早期不设车内 LED 或闪灯线路图。</li><li>06C02：纸质线路图，贯通道细笔画黄色点阵和绿色向下箭头。</li><li>06C03：单点闪灯线路图，贯通道黄色 LED。</li><li>06C04：LCD 动态线路图，黑玻璃内红色双行LED、绿色水平箭头，另有立柱背靠背屏。</li></ul><p><a href="https://2427junction.com/chinashanghai06.html" target="_blank" rel="noreferrer">AC14 车内实拍参考 ↗</a> · <a href="https://jtw.sh.gov.cn/xydt/20211022/c097055c569547889c743e9a944f29e9.html" target="_blank" rel="noreferrer">上海交委：移动电视新增报站文字 ↗</a></p><h3>18号线最新站序</h3><p>政府2026年1月19日资料确认北端为康文路，新增通南路、长江西路、爱辉路、呼兰路、康文路五站，当前预设采用31座已运营站。江杨南路不纳入该次已开通站序。</p><p><a href="https://www.shanghai.gov.cn/nw17239/20260119/3d0f7925181544e589f8894a94b787f7.html" target="_blank" rel="noreferrer">政府线路说明 ↗</a> · <a href="https://touch.shio.gov.cn/jsp/zfxw_detail.jsp?id=20251229191716154" target="_blank" rel="noreferrer">市新闻办英文站名 ↗</a></p><h3>使用方式</h3><ol><li>选线路和车型，输入下一站；已收录站名会自动补全英语。</li><li>动画中调节速度、时长与箭头位置，点击每个屏幕右上角放大。</li><li>声音页可编排预备和到站队列，设置站点条件；{IS_PAGES_BUILD ? '实录可进入视频。队列系统替代语音需要本地版，独立系统语音仅供试听。' : '实录与队列系统替代语音可进入视频，独立系统试听不录入。'}</li><li>导出整组或单屏 {VIDEO_EXPORT_FORMAT}。导出期间保持浏览器在前台。</li><li>屏幕宽度仅在手动保存的项目中记录，其他场景参数自动保存在此浏览器。JSON 仅保存设置和素材引用。换电脑时请保存完整项目包（.pisp），可携带使用中的音频、视频和已采用的站名录音。</li></ol><h3>车型目录</h3><p>06C02/03采用用户实拍参考，其他车型的电视采用同一共享模板；右侧站名按当前参数完整显示，不复现拍摄刷新造成的缺字。普通单行版式按屏幕宽度分隔语言；双行中英文同速滚动、同时开始下一轮，所有车型可在动画页选择四种文字模式。箭头支持车型默认、常亮、闪烁、关闭，亮灭时长可分别设置；09A03/04按新图采用橙色双行和绿色常亮箭头。以下为首版提供按钮的车型，部分采用通用示意。逐车型核验记录见项目 docs/pis-audit-lines-1-9.md、docs/pis-audit-lines-10-18.md；不等同于全量现役清单。1—18号线已补全基础运营站表，5、10、11号线可选择支线路径；4号线单独选择内外圈和是否显示终点。历史版本英文拼写及实时运营时刻不在站表范围。</p><div className="source-preset-list">{PRESETS.map(p => <button key={p.id} className={p.id === preset.id ? 'selected' : ''} onClick={() => {changePreset(p.id); setShowSources(false);}}>{p.id}</button>)}</div></div></section></div>}
+  </div></LedColorPreviewProvider>;
 }

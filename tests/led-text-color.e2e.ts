@@ -86,6 +86,7 @@ test('text color survives refresh and project import, resets to the model color 
   await expect(color).toHaveValue('#ffd06a');
   await expect.poll(ink).toEqual([[true, false, false], [false, true, false]]);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('sh-pis-studio-v1')!).ledTextColor)).toBeUndefined();
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('input[accept*="application/json"]').setInputFiles({
     name: 'led-color.json', mimeType: 'application/json', buffer: project,
   });

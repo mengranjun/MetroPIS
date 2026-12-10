@@ -1,6 +1,7 @@
 /** 在 IndexedDB 保存音频素材和队列，并解码、选取及混合适用片段。 */
 import { LINES, PRESETS } from './data';
 import { IS_PAGES_BUILD } from './deployment';
+import type { VoiceLanguage } from './voice-profiles';
 
 export type AudioMetadata = {
   line: string;
@@ -18,7 +19,15 @@ export type AudioAsset = {
   lastModified: number;
   metadata: AudioMetadata;
   duration?: number;
+  /** An adopted queue take can also be reused as an ordinary recording. */
+  queueGenerated?: true;
 };
+
+const QUEUE_ANNOUNCEMENT_ROLES = [
+  'station-prefix', 'station-suffix', 'terminal-prefix', 'terminal-marker', 'station-complete', 'terminal-complete',
+  'transfer-prefix', 'transfer-complete', 'door-left', 'door-right',
+] as const;
+export type QueueAnnouncementRole = typeof QUEUE_ANNOUNCEMENT_ROLES[number];
 
 export type AudioQueueItem = {
   id: string;
@@ -35,17 +44,36 @@ export type AudioQueueItem = {
   mismatch?: 'skip' | 'speak';
   fallbackText?: string;
   fallbackLanguage?: string;
+  note?: string;
+  announcementRole?: QueueAnnouncementRole | 'none';
+  announcementLanguage?: VoiceLanguage;
+  aiTakes?: { key: string; assetId: string }[];
 };
 
 export type AudioQueueContext = {
+  lineId?: string;
+  pronunciation?: import('./station-pronunciation').ScenePronunciation;
   phase: 'next' | 'arriving';
   station: string;
   stationEn: string;
   messageZh: string;
   messageEn: string;
+  terminal?: string;
+  terminalEn?: string;
+  isTerminal?: boolean;
+  transfer?: {
+    afterPrefix: { chinese: string; english: string };
+    full: { chinese: string; english: string };
+    beforeDoor?: boolean;
+  };
+  doorSide?: 'left' | 'right';
 };
 
-export type AudioLibraryState = { assets: AudioAsset[]; queue: AudioQueueItem[] };
+export type AudioLibraryState = {
+  assets: AudioAsset[];
+  queue: AudioQueueItem[];
+  aiSupplement?: Partial<Record<AudioQueueContext['phase'], boolean>>;
+};
 export type AudioAssetSort = 'name-asc' | 'name-desc' | 'imported-asc' | 'imported-desc' | 'modified-asc' | 'modified-desc';
 export type AudioAssetMatch = { line?: string; preset?: string; prioritizeMatches?: boolean };
 
@@ -86,6 +114,10 @@ function openLibrary(): Promise<IDBDatabase> {
 
 export function validateAudioLibrary(state: AudioLibraryState): void {
   if (!state || !Array.isArray(state.assets) || !Array.isArray(state.queue)) throw new Error('本地音频库格式无效。');
+  const supplement = state.aiSupplement;
+  if (supplement !== undefined && (!supplement || typeof supplement !== 'object' || Array.isArray(supplement) ||
+      Object.entries(supplement).some(([phase, value]) => (phase !== 'next' && phase !== 'arriving') || typeof value !== 'boolean')))
+    throw new Error('本地音频库的 AI 补词设置无效。');
   const ids = new Set<string>();
   for (const asset of state.assets) {
     if (!asset.id || ids.has(asset.id) || typeof asset.name !== 'string' || !(asset.blob instanceof Blob) ||
@@ -105,8 +137,17 @@ export function validateAudioLibrary(state: AudioLibraryState): void {
       (item.station !== undefined && typeof item.station !== 'string') ||
       (item.mismatch !== undefined && item.mismatch !== 'skip' && item.mismatch !== 'speak') ||
       (item.fallbackText !== undefined && typeof item.fallbackText !== 'string') ||
-      (item.fallbackLanguage !== undefined && typeof item.fallbackLanguage !== 'string')) throw new Error('本地音频队列数据无效。');
+      (item.fallbackLanguage !== undefined && typeof item.fallbackLanguage !== 'string') ||
+      (item.note !== undefined && typeof item.note !== 'string') ||
+      (item.announcementRole !== undefined && item.announcementRole !== 'none' && !QUEUE_ANNOUNCEMENT_ROLES.includes(item.announcementRole)) ||
+      (item.announcementLanguage !== undefined && item.announcementLanguage !== 'zh-CN' && item.announcementLanguage !== 'en-US'))
+      throw new Error('本地音频队列数据无效。');
     queueIds.add(item.id);
+    if (item.aiTakes !== undefined && (!Array.isArray(item.aiTakes) || item.aiTakes.some(take =>
+      !take || typeof take.key !== 'string' || !take.key || typeof take.assetId !== 'string' || !ids.has(take.assetId))
+      || new Set(item.aiTakes.map(take => take.key)).size !== item.aiTakes.length)) {
+      throw new Error('队列采用的 AI 片段信息无效或素材已丢失。');
+    }
   }
 }
 
@@ -282,7 +323,7 @@ export function createAudioQueueItem(assetId: string): AudioQueueItem {
   return { id: newId(), assetId, enabled: true, delayBefore: 0, volume: 1 };
 }
 
-function stationMismatch(item: AudioQueueItem, context: AudioQueueContext): boolean {
+export function stationMismatch(item: AudioQueueItem, context: AudioQueueContext): boolean {
   const station = item.station?.trim();
   return Boolean(station && station !== context.station.trim());
 }
@@ -294,7 +335,12 @@ export function resolveAudioQueue(queue: readonly AudioQueueItem[], context: Aud
 }
 
 export function removeAudioAsset(state: AudioLibraryState, assetId: string): AudioLibraryState {
-  return { assets: state.assets.filter(asset => asset.id !== assetId), queue: state.queue.filter(item => item.assetId !== assetId) };
+  return { ...state, assets: state.assets.filter(asset => asset.id !== assetId), queue: state.queue.filter(item => item.assetId !== assetId)
+    .map(item => item.aiTakes?.some(take => take.assetId === assetId) ? { ...item, aiTakes: item.aiTakes.filter(take => take.assetId !== assetId) } : item) };
+}
+
+export function referencedAudioAssetIds(queue: readonly AudioQueueItem[]): Set<string> {
+  return new Set(queue.flatMap(item => [item.assetId, ...(item.aiTakes ?? []).map(take => take.assetId)]));
 }
 
 function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -337,10 +383,17 @@ export function getAudioFallbackLanguage(item: AudioQueueItem, asset: AudioAsset
 
 async function synthesizeQueueSpeech(item: AudioQueueItem, asset: AudioAsset, context: AudioQueueContext, signal?: AbortSignal): Promise<ArrayBuffer> {
   checkAbort(signal);
+  return requestSystemSpeech(queueFallbackText(item, context), getAudioFallbackLanguage(item, asset), signal);
+}
+
+export function queueFallbackText(item: AudioQueueItem, context: AudioQueueContext): string {
   const template = item.fallbackText?.trim() || '{station}';
-  const text = template.replace(/\{(station|stationEn|messageZh|messageEn)\}/g,
+  return template.replace(/\{(station|stationEn|messageZh|messageEn)\}/g,
     (_match, field: 'station' | 'stationEn' | 'messageZh' | 'messageEn') => context[field]);
-  const language = getAudioFallbackLanguage(item, asset);
+}
+
+export async function requestSystemSpeech(text: string, language: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  checkAbort(signal);
   const controller = new AbortController();
   const cancelled = () => controller.abort();
   let timedOut = false;

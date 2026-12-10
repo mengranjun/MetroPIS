@@ -30,7 +30,7 @@ export function buildTimelineSegments(state: StudioState, firstStation?: string,
   if (end < 0) return [];
   const stops = ordered.slice(0, end + 1);
   return stops.flatMap(({ zh, en }) => (['next', 'arriving'] as const).map(phase => ({
-    id: newSegmentId(), station: zh, stationEn: en, phase, duration: phase === 'next' ? 9 : 6,
+    id: newSegmentId(), station: zh, stationEn: en, phase, duration: 0.1,
   })));
 }
 
@@ -51,6 +51,17 @@ const seconds = (time: number) => Math.round(time * 1e9) / 1e9;
 
 export function getTimelineDuration(segments: readonly TimelineSegment[]): number {
   return seconds(segments.reduce((sum, segment) => sum + segment.duration, 0));
+}
+
+export function scheduleTimeline(
+  segments: readonly TimelineSegment[], visualSeconds: readonly number[], audioSeconds: readonly number[], cooldown: number,
+) {
+  const contentSeconds = segments.map((segment, index) =>
+    seconds(Math.max(segment.duration, visualSeconds[index] ?? 0, audioSeconds[index] ?? 0)));
+  return {
+    contentSeconds,
+    segments: segments.map((segment, index) => ({ ...segment, duration: seconds(contentSeconds[index] + cooldown) })),
+  };
 }
 
 export function getTimelinePosition(segments: readonly TimelineSegment[], time: number) {

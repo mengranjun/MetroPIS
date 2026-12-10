@@ -28,13 +28,16 @@ function AudioReference({ file, label }: { file: File; label: string }) {
   return <audio ref={player} controls preload="metadata" aria-label={label} src={source?.file === file ? source.url : undefined}/>;
 }
 
-function VoiceLanguageProfiles({ language, library }: {
+function VoiceLanguageProfiles({ language, library, active }: {
   language: VoiceLanguage;
   library: VoiceProfileLibrary | null;
+  active: boolean;
 }) {
   const id = useId();
   const label = language === 'zh-CN' ? '中文' : '英语';
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [parked, setParked] = useState(false);
+  const container = useRef<HTMLFieldSetElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [decoding, setDecoding] = useState(false);
   const [pending, setPending] = useState(false);
@@ -47,13 +50,20 @@ function VoiceLanguageProfiles({ language, library }: {
   const selector = useRef<HTMLSelectElement>(null);
   const profiles = library?.profiles.filter(profile => profile.language === language) ?? [];
   const selected = profiles.find(profile => profile.id === library?.selectedIds[language]);
-  const showEditor = draft !== null;
+  const showEditor = draft !== null && !parked;
+  useEffect(() => {
+    if (!active) {
+      container.current?.querySelectorAll('audio').forEach(audio => audio.pause());
+      setParked(true);
+    }
+  }, [active]);
 
   useEffect(() => {
     if (showEditor) nameInput.current?.focus();
   }, [showEditor]);
 
   function edit(profile?: VoiceProfile) {
+    setParked(false);
     setNotice('');
     setError('');
     setFileError('');
@@ -67,6 +77,7 @@ function VoiceLanguageProfiles({ language, library }: {
     setFileError('');
     setError('');
     setDraft(null);
+    setParked(false);
     requestAnimationFrame(() => {
       if (selector.current && !selector.current.disabled) selector.current.focus();
       else addButton.current?.focus();
@@ -148,10 +159,10 @@ function VoiceLanguageProfiles({ language, library }: {
     }
   }
 
-  return <fieldset className="voice-clone-language" disabled={!library}>
+  return <fieldset ref={container} className="voice-clone-language" disabled={!library}>
     <legend id={`${id}-language`}>{label}音色</legend>
     <select ref={selector} aria-labelledby={`${id}-language`} value={selected?.id ?? ''}
-      disabled={!profiles.length || showEditor || pending}
+      disabled={!profiles.length || !!draft || pending}
       onChange={event => {
         const selectedId = event.currentTarget.value;
         setConfirmDelete(false);
@@ -181,7 +192,15 @@ function VoiceLanguageProfiles({ language, library }: {
     {!draft && <button ref={addButton} className="text-button voice-clone-add" type="button" disabled={pending}
       onClick={() => edit()}><Plus size={15} aria-hidden="true"/>添加{label}音色</button>}
 
-    {draft && <form className="voice-clone-editor" aria-busy={pending} onSubmit={event => void save(event)}>
+    {draft && parked && <div className="voice-clone-confirm">
+      <p>未保存的{label}音色 · {draft.name || '尚未命名'}</p>
+      <p className="voice-clone-hint">录音和文字已暂存在本页，刷新后会清除。</p>
+      <div className="voice-clone-actions">
+        <button type="button" className="button secondary" onClick={() => setParked(false)}>继续填写</button>
+        <button type="button" className="text-button voice-clone-delete" disabled={pending} onClick={closeEditor}>放弃草稿</button>
+      </div>
+    </div>}
+    {draft && !parked && <form className="voice-clone-editor" aria-busy={pending} onSubmit={event => void save(event)}>
       <label className="voice-clone-field"><span>音色名称</span>
         <input ref={nameInput} required maxLength={80} value={draft.name} disabled={pending}
           onChange={event => updateDraft('name', event.currentTarget.value)}/>
@@ -220,9 +239,10 @@ function VoiceLanguageProfiles({ language, library }: {
   </fieldset>;
 }
 
-export function VoiceClonePanel({ onProfilesChange, status }: {
+export function VoiceClonePanel({ onProfilesChange, status, active = true }: {
   onProfilesChange: (profiles: VoiceProfiles) => void;
   status: VoiceEngineStatus;
+  active?: boolean;
 }) {
   const heading = useId();
   const [library, setLibrary] = useState<VoiceProfileLibrary | null>(null);
@@ -255,8 +275,8 @@ export function VoiceClonePanel({ onProfilesChange, status }: {
     {(!status.configured || status.status === 'error') && <p className="voice-clone-service">{status.message || '合成需连接本地音色服务。'}</p>}
     {error ? <p className="voice-clone-error" role="alert">{error}</p> : <>
       {!library && <p className="voice-clone-hint" role="status">正在读取本地音色资料…</p>}
-      <VoiceLanguageProfiles language="zh-CN" library={library}/>
-      <VoiceLanguageProfiles language="en-US" library={library}/>
+      <VoiceLanguageProfiles language="zh-CN" library={library} active={active}/>
+      <VoiceLanguageProfiles language="en-US" library={library} active={active}/>
     </>}
   </section>;
 }

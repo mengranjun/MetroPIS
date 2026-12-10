@@ -1,0 +1,9 @@
+.pron-panel .pron-reading{margin:12px 0;padding:8px 10px;min-width:0;border:1px solid var(--border,#cbd5df);border-radius:8px}
+.pron-reading legend,.pron-take strong{font-size:.78rem;font-weight:650}
+.pron-reading label,.pron-player{display:grid;gap:4px}
+.pron-reading input,.pron-player audio{width:100%;min-width:0}
+.pron-actions{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
+.pron-takes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:7px}
+.pron-take small,.pron-reading>small,.pron-player small{display:block;overflow-wrap:anywhere;color:var(--muted,#506173)}
+.pron-reading .text-button{padding:4px 0}
+.pron-reading p{margin:5px 0;font-size:.78rem}

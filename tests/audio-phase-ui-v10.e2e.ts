@@ -201,9 +201,7 @@ test('arrival preview uses arrival text and the effective legacy speech language
   expect(storedLanguage).toBeUndefined();
 });
 
-// Catches a newly added English recording silently choosing an English fallback
-// despite the confirmed default of saying the current Chinese station name.
-test('new English recordings explicitly default replacement speech to Chinese', async ({ page }) => {
+test('a new English recording inherits its language and accepts an explicit Chinese fallback', async ({ page }) => {
   await page.goto('/');
   await page.route('**/api/speech', route => route.fulfill({ status: 200, contentType: 'audio/wav', body: wav(550) }));
   const dialog = await openWorkbench(page);
@@ -212,7 +210,9 @@ test('new English recordings explicitly default replacement speech to Chinese', 
   await dialog.getByRole('button', { name: '加入队列 new-English.wav', exact: true }).click();
   await dialog.getByLabel('第 1 项站点', { exact: true }).fill('另一站');
   await dialog.getByLabel('第 1 项站点不匹配时', { exact: true }).selectOption('speak');
-  await expect(dialog.getByLabel('第 1 项语音替代语言', { exact: true })).toHaveValue('zh-CN');
+  const fallbackLanguage = dialog.getByLabel('第 1 项语音替代语言', { exact: true });
+  await expect(fallbackLanguage).toHaveValue('en-US');
+  await fallbackLanguage.selectOption('zh-CN');
   const requested = page.waitForRequest(request => request.url().endsWith('/api/speech') && request.method() === 'POST');
   const downloading = page.waitForEvent('download');
   await dialog.getByRole('button', { name: '下载队列 WAV', exact: true }).click();

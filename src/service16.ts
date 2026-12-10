@@ -16,13 +16,14 @@ export function getService16Stations(physicalStations: Station[], mode: ServiceM
   return stops ? physicalStations.filter(station => stops.has(station.zh)) : [...physicalStations];
 }
 
-export function getService16AnnouncementPrefix(state: StudioState, orderedStops: readonly Station[]): string {
-  const terminal = state.terminal || state.direction;
+export function getService16AnnouncementPrefix(state: StudioState, orderedStops: readonly Station[],
+  pronounce: (station: string) => string = name => name): string {
+  const terminal = pronounce(state.terminal || state.direction);
   if (state.serviceMode16 === 'direct') return `本次列车是直达车。终点站${terminal}。`;
   if (state.serviceMode16 !== 'express') return '';
   const intermediate = orderedStops.slice(1, -1).map(station => station.zh);
   if (!intermediate.length) return `本次列车是大站车。终点站${terminal}。`;
   const connections = intermediate.filter(name => name !== '临港大道');
-  const transfer = connections.length ? `到其他车站的乘客，请在${connections.join('、')}换乘。` : '';
-  return `本次列车是大站车。终点站${terminal}。中途停靠${intermediate.join('、')}。${transfer}`;
+  const transfer = connections.length ? `到其他车站的乘客，请在${connections.map(pronounce).join('、')}换乘。` : '';
+  return `本次列车是大站车。终点站${terminal}。中途停靠${intermediate.map(pronounce).join('、')}。${transfer}`;
 }

@@ -37,6 +37,7 @@ test('普通模板按车型和阶段保存，套用其他屏幕样式后仍使�
   await expect(arrivalEn).toHaveValue("We're now at {stationEn}.");
   await page.getByRole('button', {name:/06C03/}).click();
   await expect(arrivalEn).toHaveValue('Arrival at {stationEn} for 06C03.');
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('input[accept*="application/json"]').setInputFiles({
     name:'templates.json', mimeType:'application/json', buffer:project,
   });

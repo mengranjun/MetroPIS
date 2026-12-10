@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_STATE, selectPreset, selectRouteDirection } from './data';
-import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTimelineScene, parseTimeline, type TimelineSegment } from './timeline';
+import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTimelineScene, parseTimeline, scheduleTimeline, type TimelineSegment } from './timeline';
 
 const segment: TimelineSegment = {
   id: 'sample', station: '  人民广场 ', stationEn: " People's Square ", phase: 'arriving', duration: 2.5,
@@ -57,6 +57,16 @@ describe('连续报站编排', () => {
     expect(getTimelinePosition(segments, 0.3)).toEqual({ segment: segments[2], index: 2, time: 0 });
     expect(getTimelinePosition(segments, 2.8)).toMatchObject({ index: 2, time: 2.5 });
     expect(getTimelinePosition(segments, 9)).toMatchObject({ index: 2, time: 2.5 });
+  });
+
+  it('等待音频和 LED 完成后再计时冷却，兼容已保存的最短时长', () => {
+    const scenes = [segment, { ...segment, id: '2' }, { ...segment, id: '3' }];
+    const schedule = scheduleTimeline(scenes, [7, 3, 0], [4, 5, 0], 1.25);
+    expect(schedule.contentSeconds).toEqual([7, 5, 2.5]);
+    expect(schedule.segments.map(scene => scene.duration)).toEqual([8.25, 6.25, 3.75]);
+    expect(getTimelinePosition(schedule.segments, 7.3)).toMatchObject({ index: 0, time: 7.3 });
+    expect(getTimelinePosition(schedule.segments, 8.25)).toMatchObject({ index: 1, time: 0 });
+    expect(scenes[0].duration).toBe(2.5);
   });
 
   it('存档保留中英文和空格，拒绝整组中的非法条目', () => {

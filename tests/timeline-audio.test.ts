@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_STATE } from '../src/data';
-import { getSceneAudioContext, prepareTimelineAudio } from '../src/timeline-audio';
+import { getSceneAudioContext, prepareTimelineAudio, prepareTimelinePlayback } from '../src/timeline-audio';
 import type { TimelineSegment } from '../src/timeline';
 
 const state = { ...DEFAULT_STATE, sound: true, loop: true, volume: 1 };
@@ -69,6 +69,31 @@ describe('timeline audio', () => {
   it('skips decoding for silent or missing sources', async () => {
     await expect(prepareTimelineAudio(state, [{ ...segment, sound: false }], source)).resolves.toBeNull();
     await expect(prepareTimelineAudio(state, [segment], { audioFile: null, library: null })).resolves.toBeNull();
+  });
+
+  it('packs the whole first sample through the end of each clip, followed by silent cooling', async () => {
+    vi.stubGlobal('AudioContext', Decoder);
+    const output = await prepareTimelinePlayback(state, [segment, { ...segment, id: '2' }], source,
+      { visualSeconds: [.1, .2], cooldown: .05 });
+    expect(output.schedule.segments.map(scene => scene.duration)).toEqual([.2, .25]);
+    expect(output.schedule.contentSeconds).toEqual([.15, .2]);
+    const pcm = new Int16Array(await output.file!.arrayBuffer(), 44);
+    const left = (at: number) => pcm[Math.round(at * 24000) * 2];
+    expect(left(0)).toBe(16384);
+    expect(left(.149)).toBe(16384);
+    expect(left(.15)).toBe(0);
+    expect(left(.199)).toBe(0);
+    expect(left(.2)).toBe(16384);
+    expect(left(.36)).toBe(0);
+    expect(pcm.length / 2 / 24000).toBe(.45);
+  });
+
+  it('validates the total including LED time and cooldown before decoding', async () => {
+    const decode = vi.fn();
+    vi.stubGlobal('AudioContext', class { decodeAudioData = decode; });
+    await expect(prepareTimelinePlayback(state, [segment], source, { visualSeconds: [1200], cooldown: 1 }))
+      .rejects.toThrow('连续报站超过 20 分钟');
+    expect(decode).not.toHaveBeenCalled();
   });
 
   it('cancels an outstanding decode without waiting for it to resolve', async () => {

@@ -28,7 +28,7 @@
   font-size:12px;
 }
 .tl-header button { margin-left:auto }
-.tl-range,.tl-fields {
+.tl-range,.tl-cooldown,.tl-fields {
   display:grid;
   grid-template-columns:repeat(4,minmax(0,1fr));
   align-items:end;
@@ -39,8 +39,13 @@
   max-width:620px;
   margin-top:16px;
 }
-.tl-fields,.tl-range { font-size:12px }
-.tl-fields label,.tl-range label {
+.tl-cooldown {
+  grid-template-columns:minmax(128px,160px) minmax(0,1fr);
+  max-width:620px;
+  margin-bottom:16px;
+}
+.tl-fields,.tl-range,.tl-cooldown { font-size:12px }
+.tl-fields label,.tl-range label,.tl-cooldown label {
   display:grid;
   min-width:0;
   gap:6px;
@@ -52,6 +57,7 @@
   line-height:1.6;
   margin:8px 0 14px;
 }
+.tl-cooldown .tl-hint { margin:0 0 5px }
 .tl-rail {
   position:relative;
   display:flex;
@@ -124,8 +130,22 @@
 @container (max-width:430px) {
   .tl-range { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .tl-range button { grid-column:1 / -1 }
+  .tl-cooldown { grid-template-columns:1fr; gap:6px }
   .tl-header span { flex-basis:100%; order:1 }
   .tl-editor :is(input:not([type=range]),select,.button,.text-button) { min-height:42px }
   .tl-editor :is(input:not([type=range]),select,textarea) { font-size:16px; padding-inline:7px }
   .tl-rail button { flex-basis:140px }
 }
+
+.tl-preflight { margin:12px 0; border:1px solid var(--border,#dbe5df); border-radius:9px; background:#fff; }
+.tl-check-toggle { display:flex; width:100%; align-items:center; justify-content:space-between; gap:12px; padding:11px 14px; background:none; border:none; cursor:pointer; color:#294c40; font:inherit; font-size:13px; font-weight:650; text-align:left; }
+.tl-check-toggle span:last-child { font-size:12px; font-weight:450; }
+.tl-check-body { padding:0 14px 12px; color:#42584d; font-size:12px; line-height:1.6; }
+.tl-check-body p,.tl-switch p { margin:4px 0 10px; }
+.tl-check-body ul,.tl-switch-stops ul { margin:0; padding-left:18px; max-height:16rem; overflow:auto; }
+.tl-check-body li+li { margin-top:8px; }
+.tl-check-body li div { display:flex; flex-wrap:wrap; gap:5px; margin-top:4px; }
+.tl-check-body li button { padding:3px 7px; border:1px solid #c6d5ce; border-radius:5px; background:#f6f9f7; color:#285941; font:inherit; cursor:pointer; }
+.tl-switch p,.tl-switch-stops { font-size:13px; line-height:1.6; }
+.tl-switch-stops { margin:14px 0; }
+.tl-switch-stops summary { cursor:pointer; }

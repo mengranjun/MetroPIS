@@ -103,6 +103,7 @@ test('老老八的两组间距与七段时长可独立设置，保存和恢复�
   await expect(page.getByLabel('英文时长', {exact:true})).toHaveValue('');
   await expect(page.getByRole('switch', {name:'老老八模式', exact:true})).toHaveAttribute('aria-checked','true');
 
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('input[type="file"][accept*="application/json"]').setInputFiles({
     name:'legacy-settings.json', mimeType:'application/json', buffer:project,
   });

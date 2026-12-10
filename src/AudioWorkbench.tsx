@@ -1,10 +1,17 @@
+import { readWorkbenchSnapshot, writeWorkbenchSnapshot, restoreWorkbenchSnapshot, mergeProjectQueue } from './workbench-storage';
 /** 音频工作台界面，负责素材导入、编排、试听和应用阶段队列。 */
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowUp, Download, FolderOpen, Headphones, LoaderCircle, Music2, Play, Plus, Trash2, Upload, X } from 'lucide-react';
 import { LINES, PRESETS } from './data';
 import { IS_PAGES_BUILD } from './deployment';
-import { createAudioQueueItem, getAudioFallbackLanguage, importAudioFiles, inferAudioMetadata, loadAudioLibrary, removeAudioAsset, renderAudioQueue, resolveAudioQueue, saveAudioLibrary, sortAudioAssets, type AudioAsset, type AudioAssetSort, type AudioLibraryState, type AudioMetadata, type AudioQueueContext, type AudioQueueItem } from './audio-library';
+import { createAudioQueueItem, getAudioFallbackLanguage, importAudioFiles, inferAudioMetadata, removeAudioAsset, sortAudioAssets, type AudioAsset, type AudioAssetSort, type AudioLibraryState, type AudioMetadata, type AudioQueueContext, type AudioQueueItem } from './audio-library';
+import { AiGenerationStatus, type AiGenerationProgress } from './AiGenerationStatus';
+import { auditionQueueStep, prepareQueueAudio, queueSpeechSlotNames, queueStepTake } from './mixed-queue-audio';
+import { getQueueSpeechCue, insertionAnchor } from './queue-speech-plan';
+import { buildQueueSteps, queueTakeKey, setQueueTake, type QueueStep } from './queue-steps';
+import { QueuePlanPanel, type QueueAudition } from './QueuePlanPanel';
+import type { VoiceProfiles } from './voice-profiles';
 import './audio-workbench.css';
 
 interface AudioWorkbenchProps {
@@ -13,7 +20,9 @@ interface AudioWorkbenchProps {
   context: AudioQueueContext;
   phaseContexts: Record<AudioQueueContext['phase'], AudioQueueContext>;
   stationOptions: readonly { zh: string }[];
-  onApply: (file: File | null, library: AudioLibraryState) => void;
+  voiceProfiles?: VoiceProfiles;
+  onOpen?: () => void;
+  onApply: (file: File | null, library: AudioLibraryState, result?: { missing: string[]; retryable?: boolean }) => void;
   onNotice?: (message: string) => void;
   ref?: Ref<AudioWorkbenchHandle>;
 }
@@ -30,8 +39,15 @@ const compactWorkbench = '(max-width: 700px), (max-width: 950px) and (max-height
 const phases = ['next', 'arriving'] as const;
 const queuePhase = (item: AudioQueueItem) => item.phase ?? 'next';
 const phaseLabel = (phase: AudioQueueContext['phase']) => phase === 'arriving' ? '到站播报队列' : '预备播报队列';
-// Shared across tab mounts so reopening waits for the last edit to reach IndexedDB.
-let libraryWriteChain: Promise<void> = Promise.resolve();
+const roleLabels = {
+  'station-prefix': '站名前缀', 'station-suffix': '站名后缀（到了）', 'terminal-prefix': '列车目的地前缀',
+  'terminal-marker': '终点站提示（仅终点）',
+  'transfer-prefix': '换乘前缀', 'transfer-complete': '已含换乘线路',
+  'station-complete': '已含站名', 'terminal-complete': '已含终点站名',
+  'door-left': '左侧开门', 'door-right': '右侧开门', none: '不参与补读',
+} satisfies Record<NonNullable<AudioQueueItem['announcementRole']>, string>;
+const languageLabels = { 'zh-CN': '中文', 'en-US': '英文' };
+const emptyProfiles: VoiceProfiles = {};
 const sortOptions: [AudioAssetSort, string][] = [['name-asc', '文件名 · 拼音 A → Z'], ['name-desc', '文件名 · 拼音 Z → A'], ['imported-desc', '导入时间 · 最新优先'], ['imported-asc', '导入时间 · 最早优先'], ['modified-desc', '文件修改时间 · 最新优先'], ['modified-asc', '文件修改时间 · 最早优先']];
 interface Preferences { selectedId: string; search: string; sort: AudioAssetSort; prioritize: boolean; batch: AudioMetadata }
 interface ImportBatch { files: File[]; metadata: AudioMetadata }
@@ -40,18 +56,13 @@ interface Removal {
   message: string;
   asset?: RemovedEntry<AudioAsset>;
   queue: RemovedEntry<AudioQueueItem>[];
+  takeLinks?: { itemId: string; key: string; assetId: string }[];
 }
 
 function restoreEntries<T>(entries: T[], removed: RemovedEntry<T>[]) {
   const restored = [...entries];
   for (const { item, index } of removed) restored.splice(index, 0, item);
   return restored;
-}
-
-function mergeProjectQueue(previous: AudioLibraryState, project: AudioLibraryState): AudioLibraryState {
-  const assets = new Map(previous.assets.map(asset => [asset.id, asset]));
-  for (const asset of project.assets) assets.set(asset.id, asset);
-  return { assets: [...assets.values()], queue: project.queue };
 }
 
 function readPreferences(): Preferences {
@@ -89,7 +100,7 @@ function MetadataFields({ value, prefix, onChange }: { value: AudioMetadata; pre
   </div>;
 }
 
-export function AudioWorkbench({ line, presetId, context, phaseContexts, stationOptions, onApply, onNotice, ref }: AudioWorkbenchProps) {
+export function AudioWorkbench({ line, presetId, context, phaseContexts, stationOptions, voiceProfiles = emptyProfiles, onOpen, onApply, onNotice, ref }: AudioWorkbenchProps) {
   const [open, setOpen] = useState(false);
   const [compactView, setCompactView] = useState<'assets' | 'queue'>('assets');
   const [batchExpanded, setBatchExpanded] = useState(false);
@@ -103,7 +114,11 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   const [importing, setImporting] = useState(false), [dragging, setDragging] = useState(false);
   const [waitingFiles, setWaitingFiles] = useState(0);
   const [busy, setBusy] = useState(false), [progress, setProgress] = useState(0);
+  const [voiceProgress, setVoiceProgress] = useState<AiGenerationProgress | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
+  const [candidate, setCandidate] = useState<{ id: string; file: Blob } | null>(null);
+  const [stepFailures, setStepFailures] = useState<Record<string,string>>({});
   const [activePhase, setActivePhase] = useState<AudioQueueContext['phase']>(context.phase);
   const id = useId();
   const stationListId = `${id}-stations`;
@@ -124,25 +139,26 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   const activeQueue = library.queue.filter(item => queuePhase(item) === activePhase);
   const enabledCount = activeQueue.filter(item => item.enabled).length;
   const previewContext = phaseContexts[activePhase];
-  const resolvedQueue = resolveAudioQueue(library.queue, previewContext);
+  const contextSignature = useMemo(() => JSON.stringify(previewContext), [previewContext]);
+  const supplement = library.aiSupplement?.[activePhase] ?? false;
+  const { queue: resolvedQueue, insertions, steps } = useMemo(() => buildQueueSteps(library, previewContext), [library, previewContext]);
+  const playableIds = useMemo(() => new Set(resolvedQueue.map(item => item.id)), [resolvedQueue]);
+  const plannedWait = useMemo(() => {
+    const anchors = new Set([...playableIds, ...insertions.map(insertionAnchor)]);
+    return library.queue.reduce((total, item) => total + (anchors.has(item.id) ? item.delayBefore : 0), 0);
+  }, [library.queue, playableIds, insertions]);
   const resolvedPreviewCount = resolvedQueue.length;
+  const canPreview = loaded && !importing && (resolvedPreviewCount > 0 || insertions.length > 0);
   const feedbackError = [storageError, error, importError, preferenceError].filter(Boolean).join(' ');
 
   useImperativeHandle(ref, () => ({
     snapshot: async () => {
       if (loaded) return library;
-      await libraryWriteChain.catch(() => {});
-      return loadAudioLibrary();
+      return readWorkbenchSnapshot();
     },
     restoreProjectQueue: async incoming => {
-      const write = libraryWriteChain.catch(() => {}).then(async () => {
-        const previous = await loadAudioLibrary();
-        const restored = mergeProjectQueue(previous, incoming);
-        await saveAudioLibrary(restored);
-        return restored;
-      });
+      const write = restoreWorkbenchSnapshot(incoming);
       projectRestore.current = write;
-      libraryWriteChain = write.then(() => {}, () => {});
       try {
         const restored = await write;
         setLibrary(previous => mergeProjectQueue(previous, restored));
@@ -159,12 +175,17 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   useEffect(() => {
     controllerRef.current?.abort();
     setPreview(null);
-  }, [activePhase, context.phase, context.station, context.stationEn, context.messageZh, context.messageEn, previewContext.messageZh, previewContext.messageEn]);
+    setWarnings([]);
+  }, [activePhase, context.phase, context.station, context.stationEn, context.messageZh, context.messageEn,
+    context.terminal, context.terminalEn, context.doorSide, previewContext.messageZh, previewContext.messageEn, voiceProfiles]);
+
+  useEffect(() => { setWarnings([]); }, [library]);
+  useEffect(() => { setCandidate(null); setStepFailures({}); }, [open, contextSignature, voiceProfiles, library]);
 
   useEffect(() => {
     let active = true;
     setLoaded(false); setSaveStatus('正在读取音频库…'); setStorageError('');
-    libraryWriteChain.catch(() => {}).then(() => loadAudioLibrary()).then(next => {
+    readWorkbenchSnapshot().then(next => {
       if (!active) return;
       setLibrary(next); setLoaded(true); setSaveStatus('已保存到此浏览器');
       setPreferences(previous => ({ ...previous, selectedId: next.assets.some(asset => asset.id === previous.selectedId) ? previous.selectedId : next.assets[0]?.id || '' }));
@@ -178,8 +199,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
     if (!loaded) return;
     const version = ++saveVersion.current;
     setSaveStatus('正在保存…');
-    libraryWriteChain = libraryWriteChain.catch(() => {}).then(() => saveAudioLibrary(library));
-    void libraryWriteChain.then(() => {
+    void writeWorkbenchSnapshot(library).then(() => {
       if (version === saveVersion.current) { setSaveStatus('已保存到此浏览器'); setStorageError(''); }
     }).catch(reason => {
       if (version === saveVersion.current) { setSaveStatus('保存失败'); setStorageError(`音频库保存失败：${errorMessage(reason)}。请检查浏览器存储空间后重试。`); }
@@ -213,9 +233,10 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
 
   useEffect(() => {
     if (open && busy && !dialogRef.current?.contains(document.activeElement)) {
-      cancelCompileRef.current?.focus({ preventScroll: true });
+      const cancel = cancelCompileRef.current ?? dialogRef.current?.querySelector<HTMLButtonElement>('.ai-generation-cancel');
+      cancel?.focus({ preventScroll: true });
     }
-  }, [open, busy]);
+  }, [open, busy, Boolean(voiceProgress)]);
 
   useEffect(() => {
     if (!preview) return;
@@ -226,6 +247,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   useEffect(() => { if (removal) undoRef.current?.focus(); }, [removal]);
 
   function openWorkbench(view = compactView) {
+    onOpen?.();
     setCompactView(view);
     setBatchExpanded(!window.matchMedia(compactWorkbench).matches);
     setOpen(true);
@@ -276,6 +298,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
       message: '素材及引用它的队列项已删除。',
       asset: { item: selected, index: library.assets.indexOf(selected) },
       queue: library.queue.flatMap((item, index) => item.assetId === selected.id ? [{ item, index }] : []),
+      takeLinks: library.queue.flatMap(item => item.aiTakes?.filter(take => take.assetId === selected.id).map(take => ({ itemId: item.id, ...take })) ?? []),
     });
     setLibrary(previous => removeAudioAsset(previous, selected.id));
     setPreview(null);
@@ -284,10 +307,14 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   }
   function undoRemoval() {
     if (!removal) return;
-    const { asset, queue } = removal;
+    const { asset, queue, takeLinks } = removal;
     setLibrary(previous => ({
+      ...previous,
       assets: asset ? restoreEntries(previous.assets, [asset]) : previous.assets,
-      queue: restoreEntries(previous.queue, queue),
+      queue: restoreEntries(previous.queue, queue).map(item => {
+        const links = takeLinks?.filter(link => link.itemId === item.id && !item.aiTakes?.some(take => take.key === link.key));
+        return links?.length ? { ...item, aiTakes: [...item.aiTakes ?? [], ...links.map(({ key, assetId }) => ({ key, assetId }))] } : item;
+      }),
     }));
     if (asset) setPreferences(previous => previous.selectedId ? previous : { ...previous, selectedId: asset.item.id });
     setRemoval(null);
@@ -340,25 +367,70 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   }
   function dropFiles(event: DragEvent) { event.preventDefault(); event.stopPropagation(); setDragging(false); enqueueImport([...event.dataTransfer.files]); }
   function previewAsset(asset: AudioAsset) { setPreview({ url: URL.createObjectURL(asset.blob), name: asset.name }); setStatus('正在试听素材'); }
+  async function listenToStep(step: QueueStep, mode: QueueAudition) {
+    if (controllerRef.current || importLock.current) return;
+    const controller = new AbortController(); controllerRef.current = controller;
+    const options = { profiles: voiceProfiles, signal: controller.signal, onVoiceProgress: (progress: AiGenerationProgress) => {
+      const now = performance.now();
+      setVoiceProgress(previous => ({ ...progress, startedAt: previous?.startedAt ?? now, updatedAt: now }));
+    } };
+    setBusy(true); setProgress(0); setError(''); setPreview(null);
+    try {
+      let sample: Blob | undefined;
+      if (step.type === 'ai' && mode === 'new') sample = await queueStepTake(step, options, true);
+      else if (mode === 'candidate' && candidate?.id === step.id) sample = candidate.file;
+      const file = await auditionQueueStep(step, previewContext, options, sample);
+      controller.signal.throwIfAborted();
+      if (step.type === 'ai' && mode === 'current') setStepFailures(previous => {
+        if (!previous[step.id]) return previous;
+        const next = { ...previous }; delete next[step.id]; return next;
+      });
+      if (mode === 'new' && sample) setCandidate({ id: step.id, file: sample });
+      const label = step.type === 'ai' ? step.speech.text : step.label;
+      setPreview({ url: URL.createObjectURL(file), name: label });
+      setStatus(mode === 'new' ? '新版已生成，可对听并选择采用。' : '正在试听此段');
+    } catch (reason) { if (!controller.signal.aborted) setError(errorMessage(reason)); }
+    finally { controllerRef.current = null; setBusy(false); setVoiceProgress(null); void drainImports(); }
+  }
+  function chooseTake(step: Extract<QueueStep, {type:'ai'}>, file?: Blob) {
+    const key = queueTakeKey(previewContext, step.speech);
+    const asset: AudioAsset | undefined = file && {
+      id: crypto.randomUUID(), name: `AI-${step.speech.language}-${step.speech.text.slice(0, 36)}.wav`,
+      blob: file, queueGenerated: true, importedAt: Date.now(), lastModified: Date.now(),
+      metadata: { line, preset: presetId, language: step.speech.language, recordedAt: '', note: step.speech.text },
+    };
+    setLibrary(previous => setQueueTake(previous, step.item.id, key, asset));
+    setStatus(file ? '此段已采用新版。合成并应用后，动画和导出也会使用这一版。' : '此段已恢复自动补读。');
+  }
   async function compile(action: 'preview' | 'apply' | 'download') {
     if (controllerRef.current || importLock.current) return;
     const controller = new AbortController(); controllerRef.current = controller;
-    setBusy(true); setProgress(0); setError(''); setStatus('正在解码并合成队列…'); setPreview(null);
+    setBusy(true); setProgress(0); setError(''); setWarnings([]); setStatus('正在解码并合成队列…'); setPreview(null);
     try {
       const compileContext = action === 'apply' ? context : previewContext;
-      if (!resolveAudioQueue(library.queue, compileContext).length) {
-        if (action === 'apply') { onApply(null, library); setStatus('当前场景队列为空，已应用静音'); onNotice?.('播报队列已应用；当前场景没有匹配音频，将保持静音。'); }
+      const { file, missing, retryable, failedSteps } = await prepareQueueAudio(library, compileContext, {
+        profiles: voiceProfiles, signal: controller.signal,
+        onVoiceProgress: next => {
+          const now = performance.now();
+          setVoiceProgress(previous => ({ ...next, startedAt: previous?.startedAt ?? now, updatedAt: now }));
+        },
+        onMixProgress: fraction => { setVoiceProgress(null); setProgress(fraction); },
+      });
+      if (controller.signal.aborted) { setStatus('已取消队列合成'); return; }
+      setWarnings(missing);
+      if (compileContext.phase === activePhase) setStepFailures(failedSteps ?? {});
+      if (!file) {
+        if (action === 'apply') { onApply(null, library, { missing, retryable }); setStatus('当前场景队列为空，已应用静音'); onNotice?.(missing[0] || '播报队列已应用；当前场景没有匹配音频，将保持静音。'); }
         else setStatus('当前站点没有可播放的队列项');
         return;
       }
-      const file = await renderAudioQueue(library.assets, library.queue, controller.signal, setProgress, compileContext);
-      if (controller.signal.aborted) { setStatus('已取消队列合成'); return; }
       if (action === 'preview') { setPreview({ url: URL.createObjectURL(file), name: phaseLabel(activePhase) }); setStatus('队列已合成，正在试听'); }
-      else if (action === 'apply') { onApply(file, library); setStatus('队列已应用到动画'); onNotice?.('两组播报队列已应用，播放及 MP4 导出将按当前阶段和站点选择音频。'); }
+      else if (action === 'apply') { onApply(file, library, { missing, retryable }); setStatus('队列已应用到动画'); onNotice?.(missing[0] || '两组播报队列已应用，播放及导出将按当前阶段和站点选择音频。'); }
       else { downloadFile(file); setStatus('队列 WAV 已生成并开始下载'); }
     } catch (reason) { if (controller.signal.aborted) setStatus('已取消队列合成'); else { setError(errorMessage(reason)); setStatus('队列合成失败'); } }
     finally {
       controllerRef.current = null;
+      setVoiceProgress(null);
       setBusy(false);
       void drainImports();
     }
@@ -414,10 +486,39 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
                  </button>)}
                </div>
                <div id={phasePanelId} role="tabpanel" aria-labelledby={`${id}-tab-${activePhase}`}>
-               <div className="aw-section-heading"><h3>{phaseLabel(activePhase)} <span>{activeQueue.length}</span></h3><button type="button" className="aw-text-button aw-danger" disabled={!activeQueue.length} onClick={() => removeQueueItems(item => queuePhase(item) === activePhase, `${phaseLabel(activePhase)}已清空。`)}>清空队列</button></div>
+               <div className="aw-section-heading aw-queue-heading">
+                 <h3>{phaseLabel(activePhase)} <span>{activeQueue.length}</span></h3>
+                 <label className="aw-checkbox aw-supplement-toggle"><input type="checkbox" checked={supplement}
+                   onChange={event => {
+                     const checked = event.currentTarget.checked;
+                     setLibrary(previous => ({ ...previous, aiSupplement: { ...previous.aiSupplement, [activePhase]: checked } }));
+                   }} />用 AI 补读</label>
+                 <button type="button" className="aw-text-button aw-danger" disabled={!activeQueue.length} onClick={() => removeQueueItems(item => queuePhase(item) === activePhase, `${phaseLabel(activePhase)}已清空。`)}>清空队列</button>
+               </div>
+               {supplement && <div className="aw-supplement-info">
+                 {IS_PAGES_BUILD && <p>AI 补读需要本地版和已选音色。网页可保存设置，播放时只使用可用实录。</p>}
+                 <p aria-live="polite">{insertions.length
+                   ? `计划补读 · ${insertions.map(entry => entry.text || `待填写${entry.language === 'zh-CN' ? '中文' : '英文'}${queueSpeechSlotNames[entry.kind]}`).join('、')}`
+                   : '当前没有需要补读的内容。'}</p>
+                 <details><summary>怎样标注录音？</summary>
+                   <p>只有「到了」的录音时，备注写「到了」或选「站名后缀（到了）」和中文。AI 会先读本站名，再播放这段录音。录音里已有站名时，选「已含站名」。</p>
+                   <p>把录音里的短语写进备注。写「可换乘」后，AI 会接读本站的换乘线路。英语按录音实际结尾写「You can transfer」或「You can transfer to」。已录完整换乘播报时，选「已含换乘线路」，并填写适用站点。</p>
+                   <p>「终点站」或「Terminal station」只在终点场景播放。「本次列车终点站」或「This train terminates at」在沿途也会接读目的地。已录完整站名时，可选「已含站名」或「已含终点站名」。</p>
+                   <p>队列备注留空时参考素材备注，也可手动选用途和语言。当前站有换乘且该语种没有对应录音时，AI 会补完整换乘提示。可在「线路车型」里关闭换乘提示。</p>
+                 </details>
+               </div>}
+               <QueuePlanPanel steps={steps} context={previewContext} profiles={voiceProfiles} candidate={candidate} failures={stepFailures}
+                 onListen={(step, mode) => void listenToStep(step, mode)} onChoose={chooseTake}/>
                <div className="aw-queue-list">
                 {activeQueue.length ? activeQueue.map((item, index) => {
                   const asset = assetsById.get(item.assetId);
+                  const cue = getQueueSpeechCue(item, asset);
+                  const needsLanguage = item.announcementRole && item.announcementRole !== 'none' && !cue;
+                  const skipReason = supplement && item.enabled && !playableIds.has(item.id)
+                    && (!item.station?.trim() || item.station.trim() === previewContext.station.trim())
+                    ? cue?.role === 'terminal-marker' && !previewContext.isTerminal ? '当前场景不是终点，跳过此录音。'
+                      : (cue?.role === 'transfer-prefix' || cue?.role === 'transfer-complete') && !previewContext.transfer?.full.chinese
+                        ? '当前场景没有换乘提示，跳过此录音。' : '' : '';
                   let fallbackLanguage = item.fallbackLanguage || 'zh-CN';
                   if (asset) {
                     try { fallbackLanguage = getAudioFallbackLanguage(item, asset); }
@@ -426,21 +527,43 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
                   return <div data-testid="audio-queue-row" key={item.id} className={`aw-queue-row ${!item.enabled ? 'aw-skipped' : ''}`}>
                      <div className="aw-queue-title"><label className="aw-checkbox"><input type="checkbox" aria-label={`启用第 ${index + 1} 项`} checked={item.enabled} onChange={event => updateQueue(item.id, { enabled: event.target.checked })} /><span className="aw-queue-number">{String(index + 1).padStart(2, '0')}</span></label><strong title={asset?.name}>{asset?.name || '素材已丢失'}</strong><button type="button" className="aw-icon-button" aria-label={`移除第 ${index + 1} 项`} onClick={() => removeQueueItems(entry => entry.id === item.id, `已移除第 ${index + 1} 项。`)}><X size={15} /></button></div>
                     <div className="aw-queue-controls"><label>等待 <input aria-label={`第 ${index + 1} 项等待秒数`} type="number" min={0} max={600} step={.1} value={item.delayBefore} onChange={event => updateQueue(item.id, { delayBefore: Math.max(0, Math.min(600, Number(event.target.value) || 0)) })} /> 秒</label><label>音量 <input aria-label={`第 ${index + 1} 项音量百分比`} type="number" min={0} max={200} step={5} value={Math.round(item.volume * 100)} onChange={event => updateQueue(item.id, { volume: Math.max(0, Math.min(200, Number(event.target.value) || 0)) / 100 })} /> %</label><div className="aw-reorder"><button type="button" className="aw-icon-button" disabled={index === 0} aria-label={`上移第 ${index + 1} 项`} onClick={() => moveQueue(index, -1)}><ArrowUp size={14} /></button><button type="button" className="aw-icon-button" disabled={index === activeQueue.length - 1} aria-label={`下移第 ${index + 1} 项`} onClick={() => moveQueue(index, 1)}><ArrowDown size={14} /></button></div></div>
+                    <div className="aw-clip-cue">
+                      <label>备注<input aria-label={`第 ${index + 1} 项备注`} placeholder={asset?.metadata.note || (activePhase === 'arriving' ? '例如「到了」' : '例如「下一站」')}
+                        value={item.note ?? ''} onChange={event => updateQueue(item.id, { note: event.target.value })} /></label>
+                      {supplement ? <>
+                        <label>用途<select aria-label={`第 ${index + 1} 项片段用途`} value={item.announcementRole ?? ''}
+                          onChange={event => updateQueue(item.id, { announcementRole: (event.target.value || undefined) as AudioQueueItem['announcementRole'] })}>
+                          <option value="">{!item.announcementRole && cue ? `自动 · ${roleLabels[cue.role]}` : '自动识别'}</option>
+                          {Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
+                        </select></label>
+                        <label>语言<select aria-label={`第 ${index + 1} 项补读语言`} value={item.announcementLanguage ?? ''}
+                          onChange={event => updateQueue(item.id, { announcementLanguage: (event.target.value || undefined) as AudioQueueItem['announcementLanguage'] })}>
+                          <option value="">{needsLanguage ? '请选择语言' : !item.announcementLanguage && cue ? `自动 · ${languageLabels[cue.language]}` : '自动'}</option>
+                          {Object.entries(languageLabels).map(([language, label]) => <option key={language} value={language}>{label}</option>)}
+                        </select></label>
+                      </> : cue && <span>{roleLabels[cue.role]} · {languageLabels[cue.language]}</span>}
+                    </div>
+                    {skipReason && <small className="aw-format-note">{skipReason}</small>}
                     <div className="aw-queue-rules">
-                       <div className="aw-rule-station"><label className="aw-checkbox"><input type="checkbox" aria-label={`第 ${index + 1} 项终点标签`} checked={item.terminalTag ?? false} onChange={event => updateQueue(item.id, { terminalTag: event.target.checked })} />终点标签</label><label>适用站点<input aria-label={`第 ${index + 1} 项站点`} list={stationListId} placeholder="留空适用于所有站点" value={item.station ?? ''} onChange={event => updateQueue(item.id, { station: event.target.value })} /></label></div>
+                       <div className="aw-rule-station"><label className="aw-checkbox"><input type="checkbox" aria-label={`第 ${index + 1} 项终点标签`} checked={item.terminalTag ?? false} onChange={event => updateQueue(item.id, { terminalTag: event.target.checked })} />终点标签（仅作备注）</label><label>适用站点<input aria-label={`第 ${index + 1} 项站点`} list={stationListId} placeholder="留空适用于所有站点" value={item.station ?? ''} onChange={event => updateQueue(item.id, { station: event.target.value })} /></label></div>
                       <label className="aw-mismatch">站点不匹配时<select aria-label={`第 ${index + 1} 项站点不匹配时`} value={item.mismatch ?? 'skip'} onChange={event => updateQueue(item.id, { mismatch: event.target.value as 'skip' | 'speak' })}><option value="skip">跳过此项（含等待）</option><option value="speak" disabled={IS_PAGES_BUILD}>{IS_PAGES_BUILD ? '系统语音替代实录（本地版）' : '系统语音替代实录'}</option></select></label>
                       {item.mismatch === 'speak' && <div className="aw-speech-fields"><label>替代文本<input aria-label={`第 ${index + 1} 项语音替代文本`} placeholder="{station}" value={item.fallbackText ?? ''} onChange={event => updateQueue(item.id, { fallbackText: event.target.value })} /></label><label>语言<select aria-label={`第 ${index + 1} 项语音替代语言`} value={fallbackLanguage} onChange={event => updateQueue(item.id, { fallbackLanguage: event.target.value })}><option value="zh-CN">中文</option><option value="en-US">英文</option>{!['zh-CN', 'en-US'].includes(fallbackLanguage) && <option value={fallbackLanguage}>{fallbackLanguage}</option>}</select></label><p>{'留空读当前站名。变量：{station} 中文站名 · {stationEn} 英文站名 · {messageZh} 中文播报 · {messageEn} 英文播报。仍保留此项等待和音量。'}</p></div>}
                     </div>
                   </div>;
                  }) : <div className="aw-empty"><Headphones size={30} /><strong>此队列还没有音频</strong><p>在素材库中添加音频，同一素材可重复加入。</p><button type="button" className="aw-button aw-back-to-assets" onClick={() => { showCompactView('assets'); assetsViewRef.current?.focus(); }}>前往素材库</button></div>}
               </div>
-               <div className="aw-queue-summary"><span>{enabledCount} 项启用 · {activeQueue.length - enabledCount} 项停用 · 当前站匹配 {resolvedPreviewCount} 项</span><span>等待共 {resolvedQueue.reduce((sum, item) => sum + item.delayBefore, 0).toFixed(1)} 秒</span></div>
+               <div className="aw-queue-summary"><span>{enabledCount} 项启用 · {activeQueue.length - enabledCount} 项停用 · 原队列 {resolvedPreviewCount} 项参与播放{supplement && ` · AI 补读 ${insertions.length} 段`}</span><span title="按当前编排计算。若替代录音的 AI 补读未能生成，对应等待也会跳过。">计划等待 {plannedWait.toFixed(1)} 秒</span></div>
                <p className="aw-format-note">等待加在片段开头。取消勾选可跳过片段。终点标签仅作标记。站点按中文站名匹配，忽略两端空格。{IS_PAGES_BUILD && '网页会跳过站点不匹配的录音，系统语音替代需要本地版。'}试听和下载使用当前标签页。应用保存两组队列，并随动画阶段和站点自动选择。编排更改后需重新应用。单声道 WAV 最长 10 分钟。</p>
                </div>
              </section>
           </div>
         </fieldset></div>
+        {warnings.length > 0 && <div className="aw-error aw-supplement-warning" role="alert">
+          <strong>有 {warnings.length} 项未补读</strong>
+          {warnings.map(message => <div key={message}>{message}</div>)}
+        </div>}
         <footer className="aw-footer">
+          {voiceProgress ? <AiGenerationStatus progress={voiceProgress} onCancel={() => controllerRef.current?.abort()} /> : <>
           <div className="aw-feedback">
             {busy && <div className="aw-progress"><span style={{ width: `${progress * 100}%` }} /></div>}
             <span role="status">{busy ? <><LoaderCircle size={14} className="aw-spin" />正在合成 {Math.round(progress * 100)}%</> : status || (!removal && '素材与队列自动保存，可随时关闭后继续。')}</span>
@@ -448,7 +571,12 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
             {removal && <div className="aw-undo"><span role="status">{removal.message}</span><button ref={undoRef} type="button" className="aw-text-button" disabled={busy || importing} onClick={undoRemoval}>撤销</button></div>}
             {preview && <div className="aw-player"><span title={preview.name}>{preview.name}</span><audio ref={audioRef} controls src={preview.url} aria-label={`音频试听 ${preview.name}`} onError={() => setError('音频无法播放，请检查文件格式，或尝试重新导入 WAV / MP3。')} /><button type="button" className="aw-icon-button" aria-label="停止试听" onClick={() => setPreview(null)}><X size={14} /></button></div>}
           </div>
-          <div className="aw-footer-actions">{busy ? <button ref={cancelCompileRef} type="button" className="aw-button" onClick={() => controllerRef.current?.abort()}>取消合成</button> : <><button type="button" className="aw-button" disabled={!loaded || !resolvedPreviewCount || importing} onClick={() => void compile('preview')}><Play size={14} />试听队列</button><button type="button" className="aw-button" aria-label="下载队列 WAV" disabled={!loaded || !resolvedPreviewCount || importing} onClick={() => void compile('download')}><Download size={14} />下载 WAV</button><button type="button" className="aw-button aw-primary" disabled={!loaded || importing} onClick={() => void compile('apply')}><Headphones size={15} />合成并应用到动画</button></>}</div>
+          <div className="aw-footer-actions">{busy ? <button ref={cancelCompileRef} type="button" className="aw-button" onClick={() => controllerRef.current?.abort()}>取消合成</button> : <>
+            <button type="button" className="aw-button" disabled={!canPreview} onClick={() => void compile('preview')}><Play size={14} />试听队列</button>
+            <button type="button" className="aw-button" aria-label="下载队列 WAV" disabled={!canPreview} onClick={() => void compile('download')}><Download size={14} />下载 WAV</button>
+            <button type="button" className="aw-button aw-primary" disabled={!loaded || importing} onClick={() => void compile('apply')}><Headphones size={15} />合成并应用到动画</button>
+          </>}</div>
+          </>}
         </footer>
         <datalist id="aw-lines">{LINES.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</datalist><datalist id="aw-presets">{PRESETS.map(item => <option key={item.id} value={item.id}>{presetLabel(item.id)}</option>)}</datalist><datalist id="aw-languages"><option value="中文" /><option value="英文" /><option value="双语" /></datalist>
         <datalist id={stationListId}>{stationOptions.map(station => <option key={station.zh} value={station.zh} />)}</datalist>

@@ -30,6 +30,11 @@ export const HOLD_TEXT_STYLE = {
   textColor: '#ffffff', background: '#1557a6',
 } as const;
 export type OrdinaryAnnouncementTemplates = Partial<Record<'nextZh' | 'nextEn' | 'arrivalZh' | 'arrivalEn', string>>;
+export type PronunciationReading = { text: string; clipId?: string; voiceName?: string };
+export type StationPronunciation = {
+  line: string; station: string;
+  readings: Partial<Record<'zh-CN' | 'en-US', PronunciationReading>>;
+};
 export const LED_WIDTHS = {
   gangway: { min: 720, max: 2880, default: 1440 },
   backToBack: { min: 640, max: 2560, default: 1280 },
@@ -44,6 +49,7 @@ export interface MetroLine { id: string; name: string; color: string; stations: 
 export interface TrainPreset { id: string; line: string; name: string; alias: string; manufacturer: string; era: string; style: ScreenStyle; ledColor: string; description: string; source: string; fidelity: string; gangwayDisplay?:'none'|'led'|'unverified'; defaultArrowPosition?:StudioState['arrowPosition']; mapPlacement?:string; ledProfile?:LedProfile; backToBackDisplay?:'present'|'unverified'|'none'; nicknames?:string[]; nicknameStatus?:'verified'|'community'|'unverified'; nicknameSource?:string }
 export interface StudioState {
   version: 1; presetId: string; nextStation: string; nextStationEn: string;
+  timelineCooldownSeconds?: number;
   displayPresetId?: string;
   direction: string; terminal: string; doorSide: 'left' | 'right'; arrowPosition: 'left' | 'right' | 'both' | 'hidden' | 'none';
   tvSpeed?: number; backToBackSpeed?: number; scrollStart?: ScrollStart;
@@ -66,6 +72,7 @@ export interface StudioState {
   ordinaryTemplates?: Record<string, OrdinaryAnnouncementTemplates>;
   aiSpeechText?: OrdinaryAnnouncementTemplates;
   aiSpeechTemplates?: Record<string, OrdinaryAnnouncementTemplates>;
+  pronunciations?: StationPronunciation[];
   transferMode?: 'auto' | 'custom' | 'off'; transferLines?: string;
   arrowMode?: 'auto' | 'steady' | 'blink' | 'off';
   arrowOnDuration?: number; arrowOffDuration?: number;

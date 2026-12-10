@@ -1,0 +1,51 @@
+import { expect, test } from '@playwright/test';
+
+test('the queue auditions and applies the selected timeline station and phase', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '连续报站', exact: true }).click();
+  const selected = page.getByRole('button', { name: '预览第 4 段 源深体育中心 到站' });
+  await selected.click();
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await page.getByRole('button', { name: '播放', exact: true }).click();
+  await page.getByRole('button', { name: '打开音频工作台' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.aw-context')).toContainText('源深体育中心 · 到站');
+  await expect(dialog.getByRole('tab', { name: '到站播报队列' })).toHaveAttribute('aria-selected', 'true');
+  const wav = Buffer.alloc(44 + 480);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(480, 40);
+  await dialog.getByLabel('批量导入音频文件').setInputFiles({ name: 'arrive.wav', mimeType: 'audio/wav', buffer: wav });
+  await dialog.getByRole('button', { name: '加入队列 arrive.wav' }).click();
+  await dialog.getByLabel('第 1 项站点', { exact: true }).fill('源深体育中心');
+  await dialog.getByRole('button', { name: '试听队列', exact: true }).click();
+  await expect(dialog.locator('audio[controls]')).toBeVisible();
+  await dialog.getByRole('button', { name: '合成并应用到动画', exact: true }).click();
+  await expect(dialog.getByText('队列已应用到动画', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(selected).toHaveAttribute('aria-current', 'step');
+  await expect(page.getByRole('button', { name: '播放', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '单场景', exact: true }).click();
+  await page.getByRole('button', { name: '打开音频工作台' }).click();
+  await expect(dialog.locator('.aw-context')).toContainText('世纪大道 · 预备播报');
+  await expect(dialog.getByRole('tab', { name: '预备播报队列' })).toHaveAttribute('aria-selected', 'true');
+});
+
+test('editing a timeline station clears obsolete automatic English and preserves custom translations', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '连续报站', exact: true }).click();
+  const zh = page.getByLabel('片段站名', { exact: true });
+  const en = page.getByLabel('片段英文站名', { exact: true });
+  await expect(en).toHaveValue('Century Avenue');
+  await zh.fill('测试站');
+  await expect(en).toHaveValue('');
+  await en.fill('My custom translation');
+  await zh.fill('测试站二期');
+  await expect(en).toHaveValue('My custom translation');
+  await zh.fill('源深体育中心');
+  await expect(en).toHaveValue('Yuanshen Sports Center');
+  await en.fill('Custom station name');
+  await zh.fill('临时站');
+  await expect(en).toHaveValue('Custom station name');
+});

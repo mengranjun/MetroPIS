@@ -1,6 +1,6 @@
 /** 按场景绘制并录制画面，在浏览器混入音源后提交后端转码。 */
 import type { ScreenScope, StudioState } from './model';
-import { getAdaptiveVisualDuration, getScreenSize, renderScreen, type RenderMedia } from './renderer';
+import { getScreenSize, renderScreen, type RenderMedia } from './renderer';
 import { createVideoSource } from './video';
 import { IS_PAGES_BUILD } from './deployment';
 import { getTimelineDuration, getTimelinePosition, getTimelineScene, type TimelineSegment } from './timeline';
@@ -10,41 +10,19 @@ export interface ExportOptions {
   timeline?: readonly TimelineSegment[];
   scope: ScreenScope;
   audioFile?: File | null;
+  loopAudio?: boolean;
   videoFile?: File | null;
   settings?: ExportSettings;
   onProgress: (progress: number, stage: string) => void;
   signal?: AbortSignal;
 }
 
-export interface ExportSettings {
-  durationMode: 'adaptive' | 'custom';
-  fps: number;
-  bitrateMbps: number;
-}
-
-export const DEFAULT_EXPORT_SETTINGS: ExportSettings = { durationMode: 'adaptive', fps: 60, bitrateMbps: 16 };
-export const EXPORT_LIMITS = {
-  fps: { min: 1, max: 120 },
-  bitrate: { min: .5, max: 80 },
-  customDuration: { min: 3, max: 120 },
-  adaptiveDuration: { min: .25, max: 1200 },
-} as const;
+export { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration, type ExportSettings } from './export-settings';
+import { EXPORT_LIMITS, estimateExportDuration, type ExportSettings } from './export-settings';
 
 const maximumRecordingBytes = 512 * 1024 * 1024;
 const cancelled = () => new DOMException('已取消导出。', 'AbortError');
 const checkCancelled = (signal?: AbortSignal) => { if (signal?.aborted) throw cancelled(); };
-
-export function estimateExportDuration(state: StudioState, scope: ScreenScope, settings?: ExportSettings, audioSeconds = 0): number {
-  const { min, max } = EXPORT_LIMITS.customDuration;
-  const custom = Math.max(min, Math.min(max, Number.isFinite(state.duration) ? state.duration : 10));
-  if (settings?.durationMode !== 'adaptive') return custom;
-  const visual = getAdaptiveVisualDuration(state, scope);
-  const audio = state.sound && Number.isFinite(audioSeconds) ? audioSeconds : 0;
-  const duration = Math.max(visual, audio);
-  if (duration <= 0) return custom;
-  const minimum = Math.max(duration, EXPORT_LIMITS.adaptiveDuration.min);
-  return Math.ceil((minimum - 1e-9) * settings.fps) / settings.fps;
-}
 
 function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return operation;
@@ -69,7 +47,7 @@ async function responseError(response: Response): Promise<Error> {
 }
 
 /** 录制 Canvas 与混入的音频。本地版再用 FFmpeg 转码。 */
-export async function exportVideo({ state, timeline, scope, audioFile, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
+export async function exportVideo({ state, timeline, scope, audioFile, loopAudio, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
   checkCancelled(signal);
   const snapshot = { ...state };
   const fps = settings?.fps ?? 30;
@@ -168,7 +146,7 @@ export async function exportVideo({ state, timeline, scope, audioFile, videoFile
       audioSource = audioContext.createBufferSource();
       audioSource.buffer = decoded;
       audioSeconds = decoded.duration;
-      audioSource.loop = !timeline && !adaptive && snapshot.loop;
+      audioSource.loop = !timeline && !adaptive && (loopAudio ?? snapshot.loop);
       audioSource.connect(gain);
       gain.connect(audioDestination);
       for (const track of audioDestination.stream.getAudioTracks()) stream.addTrack(track);

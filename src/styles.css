@@ -2371,3 +2371,16 @@ small {
     scroll-behavior:auto !important
   }
 }
+
+.scene-picker.project-title { display:flex; min-width:0; }
+.scene-picker-control { position:relative; display:inline-flex; align-items:center; gap:6px; min-height:36px; border-radius:6px; color:#42564c; padding:0 5px; white-space:nowrap; }
+.scene-picker-control:hover { background:#eff4ee; }
+.scene-picker-control:focus-within { outline:2px solid #307452; outline-offset:1px; }
+.scene-picker-control select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; font:inherit; }
+.scene-picker-short { display:none; }
+@media(max-width:1250px) { .scene-picker .saved { display:none; } }
+@media(max-width:700px) {
+  .scene-picker-wide,.scene-picker .project-dot { display:none; }
+  .scene-picker-short { display:inline; }
+  .scene-picker-control { min-height:44px; gap:2px; padding:0 2px; }
+}

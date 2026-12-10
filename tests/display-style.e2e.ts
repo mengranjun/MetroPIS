@@ -46,6 +46,7 @@ test('18A02 can use 06C02 screens while retaining its route, transfers and audio
   await expect(styleModel).toHaveValue('06C02');
   await styleLine.selectOption('');
   await expect(page.getByLabel('LED 文字颜色', { exact: true })).toHaveValue('#ff5145');
+  page.once('dialog', dialog => dialog.accept());
   await page.locator('input[accept*="application/json"]').setInputFiles({
     name: 'cross-line-style.json', mimeType: 'application/json', buffer: project,
   });

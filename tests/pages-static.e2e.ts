@@ -115,6 +115,12 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     expect(size[1]).toBeGreaterThan(0);
 
     await expect(dialog).toBeHidden();
+    // A static screen makes the explicit minimum duration the timing constraint for this export.
+    await page.evaluate(() => {
+      const state = JSON.parse(localStorage.getItem('sh-pis-studio-v1')!);
+      localStorage.setItem('sh-pis-studio-v1', JSON.stringify({ ...state, presetId: '06C01', backToBackEnabled: false }));
+    });
+    await page.reload();
     await page.getByRole('button', { name: '连续报站', exact: true }).click();
     const editor = page.getByRole('region', { name: '连续报站分镜' });
     for (let index = 1; index <= 4; index++) {
@@ -125,6 +131,7 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     }
     await page.getByRole('button', { name: '导出视频', exact: true }).click();
     await expect(dialog.getByText('按分镜时长导出')).toBeVisible();
+    await dialog.getByLabel('导出帧率', { exact: true }).fill('24');
     await expect(dialog.getByText(/2 秒 · 24 FPS/)).toBeVisible();
     const timelineDownload = page.waitForEvent('download');
     await dialog.getByRole('button', { name: '生成 WebM', exact: true }).click();
@@ -132,10 +139,40 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     expect(timeline.suggestedFilename()).toMatch(/连续报站.*\.webm$/);
     expect((await readFile(await timeline.path())).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
 
+    await page.addInitScript(() => {
+      const pending: SpeechSynthesisUtterance[] = [];
+      Object.defineProperty(window, 'speechSynthesis', { value: {
+        cancel: () => { pending.length = 0; },
+        speak: (utterance: SpeechSynthesisUtterance) => pending.push(utterance),
+      } });
+      Object.assign(window, {
+        completeTimelineSpeech: () => {
+          for (const utterance of pending.splice(0)) utterance.dispatchEvent(new Event('end'));
+        },
+      });
+    });
+    await page.evaluate(() => {
+      const state = JSON.parse(localStorage.getItem('sh-pis-studio-v1')!);
+      localStorage.setItem('sh-pis-studio-v1', JSON.stringify({ ...state, sound: true, timelineCooldownSeconds: 1 }));
+    });
+    await page.reload();
+    await page.getByRole('button', { name: '播放', exact: true }).click();
+    const slider = page.getByRole('slider', { name: '播放进度' });
+    await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(.7);
+    const cooldown = page.getByRole('status').filter({ hasText: '切换冷却中' });
+    await expect(cooldown).toHaveCount(0);
+    await page.evaluate(() => (window as Window & { completeTimelineSpeech: () => void }).completeTimelineSpeech());
+    await expect(cooldown).toBeVisible();
+    await expect(editor.getByRole('button', { name: /^预览第 2 段/ })).toHaveAttribute('aria-current', 'step');
     expect(backendRequests).toEqual([]);
     expect(failedAssets).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    // Chrome may leave a speculative TCP connection with no HTTP request. It can
+    // outlive all assertions because Playwright closes the page after this test returns.
+    await new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
   }
 });

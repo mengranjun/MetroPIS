@@ -1,6 +1,8 @@
 /** Adapter for the local Qwen endpoint and the workbench's WAV audio pipeline. */
 import { renderAudioQueue, type AudioAsset, type AudioQueueItem } from './audio-library';
-import { getAiSpeechTexts } from './ai-speech';
+import { getAiSpeechRuns } from './ai-speech';
+import { loadPronunciationClip } from './pronunciation-clips';
+import { IS_PAGES_BUILD } from './deployment';
 import type { AiGenerationProgress } from './AiGenerationStatus';
 import type { StudioState } from './model';
 import { getTimelineScene, type TimelineSegment } from './timeline';
@@ -19,12 +21,15 @@ const CACHE_BYTES = 64 * 1024 * 1024;
 const cache = new Map<string, VoiceClip>();
 let cacheBytes = 0;
 type VoiceClip = { file: File; seconds: number };
-type VoiceJob = { profile: VoiceProfile; text: string; gap: number };
+type VoiceJob = { profile: VoiceProfile; text: string; gap: number; clipId?: string };
 type VoicePlan = { key: string; jobs: VoiceJob[]; label: string };
+export type VoicePhrase = Pick<VoiceJob, 'profile' | 'text'> & { label: string };
+type VoicePhraseResult = { file: File | null; error?: string };
 type ReportGeneration = (progress: AiGenerationProgress) => void;
 type Timing = { length: number; seconds: number };
 const timings: Partial<Record<VoiceLanguage, Timing[]>> = {};
 let workerWarm = false;
+let speechTail = Promise.resolve();
 
 export async function readVoiceStatus(signal?: AbortSignal): Promise<VoiceEngineStatus> {
   const response = await fetch(endpoint + '/status', { signal, cache: 'no-store' });
@@ -122,16 +127,22 @@ async function synthesize(text: string, profile: VoiceProfile, signal: AbortSign
 }
 
 function planScene(state: StudioState, profiles: VoiceProfiles, label = ''): VoicePlan | null {
-  const texts = getAiSpeechTexts(state);
-  const entries = languages.flatMap(language => {
+  const runs = getAiSpeechRuns(state);
+  const jobs: VoiceJob[] = [];
+  for (const language of languages) {
     const profile = profiles[language];
-    return profile && texts[language] ? [{ profile, text: texts[language] }] : [];
-  });
-  if (!entries.length) return null;
-  const key = JSON.stringify(entries.map(({ profile, text }) => [profile.id, profile.language, profile.updatedAt, text]));
-  const jobs = entries.flatMap(({ profile, text }, entry) => splitSpeechText(text).map((chunk, index) => ({
-    profile, text: chunk, gap: index > 0 ? .12 : entry > 0 ? .35 : 0,
-  })));
+    if (!profile) continue;
+    const start = jobs.length;
+    for (const part of runs[language]) {
+      if (!part.clipId && runs[language].length > 1 && !/[\p{L}\p{N}]/u.test(part.text)) continue;
+      const chunks = part.clipId ? [part.text] : splitSpeechText(part.text);
+      for (const [index, text] of chunks.entries()) {
+        jobs.push({ profile, text, gap: start && start === jobs.length ? .35 : index ? .12 : 0, clipId: part.clipId });
+      }
+    }
+  }
+  if (!jobs.length) return null;
+  const key = JSON.stringify(jobs.map(({ profile, text, clipId, gap }) => [profile.id, profile.language, profile.updatedAt, text, clipId, gap]));
   return { key, jobs, label };
 }
 
@@ -151,10 +162,12 @@ function estimateRemaining(jobs: VoiceJob[]): number | undefined {
   return Math.ceil(total);
 }
 
-async function runSpeechJob(job: VoiceJob, signal: AbortSignal): Promise<File> {
+async function measureSpeechJob(job: VoiceJob, signal: AbortSignal): Promise<File> {
+  signal.throwIfAborted();
   const started = performance.now();
   try {
     const file = await synthesize(job.text, job.profile, signal);
+    signal.throwIfAborted();
     const seconds = (performance.now() - started) / 1000;
     if (workerWarm && seconds >= .2) {
       const recent = timings[job.profile.language] ?? [];
@@ -166,6 +179,18 @@ async function runSpeechJob(job: VoiceJob, signal: AbortSignal): Promise<File> {
     workerWarm = false;
     throw error;
   }
+}
+
+function runSpeechJob(job: VoiceJob, signal: AbortSignal): Promise<File> {
+  signal.throwIfAborted();
+  // The local worker accepts one POST at a time. An aborted queued job never reaches it.
+  const request = speechTail.then(() => measureSpeechJob(job, signal));
+  speechTail = request.then(() => {}, () => {});
+  return new Promise<File>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    void request.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 
 async function mixScene(files: { file: File; gap: number }[], signal: AbortSignal): Promise<VoiceClip> {
@@ -188,6 +213,27 @@ async function mixScene(files: { file: File; gap: number }[], signal: AbortSigna
   return { file, seconds };
 }
 
+/** Fresh candidates do not replace any approved sample until the user selects one. */
+export async function generatePronunciationSample(text: string, profile: VoiceProfile, signal: AbortSignal) {
+  if (IS_PAGES_BUILD) throw new Error('生成新样本需要本地版 AI 语音服务。');
+  const file = await runSpeechJob({profile,text,gap:0},signal);
+  await readWavSeconds(file);
+  return file;
+}
+
+export async function prepareStationPronunciation(clipId: string, text: string, prefix: string | undefined,
+  profile: VoiceProfile | undefined, signal: AbortSignal): Promise<File> {
+  signal.throwIfAborted();
+  const file = await loadPronunciationClip(clipId);
+  signal.throwIfAborted();
+  if (file && !prefix) return file;
+  if (!profile || IS_PAGES_BUILD) throw new Error(file ?
+    '终点前缀需要本地版和对应语种的参考音色' : '本机缺少已采用的站名录音，请导入完整项目包或重新生成');
+  const [result] = await prepareClonedPhrases([{profile,text: file ? prefix! : text,label:'站名发音'}],signal);
+  if (!result.file) throw new Error(result.error || '站名语音生成失败。');
+  return file ? (await mixScene([{file:result.file,gap:0},{file,gap:0}],signal)).file : result.file;
+}
+
 async function runPlans(plans: Array<VoicePlan | null>, signal: AbortSignal, progress?: ReportGeneration) {
   const results = new Map<string, VoiceClip>();
   const pending = new Map<string, VoicePlan>();
@@ -206,13 +252,86 @@ async function runPlans(plans: Array<VoicePlan | null>, signal: AbortSignal, pro
       const language = job.profile.language === 'zh-CN' ? '中文' : '英语';
       progress?.({ label: `${plan.label}${language}播报`, completed, total: jobs.length,
         estimatedSeconds: estimateRemaining(jobs.slice(completed)) });
-      files.push({ file: await runSpeechJob(job, signal), gap: job.gap });
+      let file = job.clipId ? await loadPronunciationClip(job.clipId) : undefined;
+      if (!file) {
+        // When adopting another station take, the unchanged fragments around it stay usable.
+        if (plan.jobs.some(item => item.clipId)) {
+          const [clip] = await prepareClonedPhrases([{ profile:job.profile,text:job.text,label:plan.label }],signal);
+          if (!clip.file) throw new Error(clip.error || 'AI 语音生成失败。');
+          file = clip.file;
+        } else file = await runSpeechJob(job, signal);
+      }
+      files.push({ file, gap: job.gap });
       completed++;
     }
     progress?.({ label: `${plan.label}正在整理音轨`, completed, total: jobs.length });
     results.set(plan.key, remember(plan.key, await mixScene(files, signal)));
   }
   return plans.map(plan => plan ? results.get(plan.key) ?? null : null);
+}
+
+/** Prepare independently reusable phrases for insertion between existing recordings. */
+export async function prepareClonedPhrases(
+  phrases: readonly VoicePhrase[], signal: AbortSignal, progress?: ReportGeneration,
+  { fresh = false }: { fresh?: boolean } = {},
+): Promise<VoicePhraseResult[]> {
+  signal.throwIfAborted();
+  const keys = phrases.map(({ profile, text }) => JSON.stringify(['phrase', profile.id, profile.language, profile.updatedAt, text.trim()]));
+  const results = new Map<string, VoicePhraseResult>();
+  const pending = new Map<string, VoicePlan>();
+  for (const [index, { profile, text, label }] of phrases.entries()) {
+    const key = keys[index];
+    if (results.has(key) || pending.has(key)) continue;
+    const cached = fresh ? undefined : cache.get(key);
+    if (cached) {
+      results.set(key, { file: remember(key, cached).file });
+    } else {
+      const jobs = splitSpeechText(text).map((chunk, chunkIndex) => ({ profile, text: chunk, gap: chunkIndex > 0 ? .12 : 0 }));
+      if (jobs.length) pending.set(key, { key, jobs, label });
+      else results.set(key, { file: null, error: '朗读文本为空' });
+    }
+  }
+
+  let unavailable: string | undefined;
+  if (pending.size) {
+    try {
+      const status = await readVoiceStatus(signal);
+      if (!status.configured) unavailable = status.message || '本地 AI 语音服务尚未就绪';
+    } catch (error) {
+      signal.throwIfAborted();
+      unavailable = error instanceof Error ? error.message : '无法连接本地 AI 语音服务';
+    }
+  }
+  const remaining = [...pending.values()].flatMap(plan => plan.jobs);
+  let completed = 0;
+  for (const [key, plan] of pending) {
+    if (unavailable) {
+      results.set(key, { file: null, error: unavailable });
+      continue;
+    }
+    const files: { file: File; gap: number }[] = [];
+    try {
+      for (const job of plan.jobs) {
+        signal.throwIfAborted();
+        progress?.({ label: plan.label, completed, total: completed + remaining.length,
+          estimatedSeconds: estimateRemaining(remaining) });
+        remaining.shift();
+        completed++;
+        files.push({ file: await runSpeechJob(job, signal), gap: job.gap });
+      }
+      const clip = await mixScene(files, signal);
+      // A new audition is a candidate until the editor explicitly adopts it.
+      results.set(key, { file: (fresh ? clip : remember(key, clip)).file });
+    } catch (error) {
+      signal.throwIfAborted();
+      // A phrase with a missing part cannot be inserted. Keep the other phrases and recordings.
+      if (files.length < plan.jobs.length) remaining.splice(0, plan.jobs.length - files.length - 1);
+      results.set(key, { file: null, error: error instanceof Error ? error.message : 'AI 语音生成失败' });
+    }
+  }
+  signal.throwIfAborted();
+  if (completed) progress?.({ label: '正在整理可用音轨', completed, total: completed });
+  return keys.map(key => results.get(key)!);
 }
 
 export async function prepareClonedScene(
