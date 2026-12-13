@@ -1,18 +1,25 @@
 // 连接场景设置、画布预览、播放、项目存档和本地导出。
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowLeftRight, ArrowRight, AudioLines, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Download, Expand, FileDown, FileUp, FolderOpen, Gauge, Headphones, Info, Layers3, Maximize2, Minus, Package, Pause, Play, Plus, Radio, Repeat2, RotateCcw, Save, Settings2, SlidersHorizontal, TrainFront, Volume2, VolumeX, X } from 'lucide-react';
-import { DEFAULT_STATE, LINES, PRESETS, TERMINAL_ARRIVAL_DEFAULTS, TERMINAL_NEXT_DEFAULTS, buildMessage, buildMessageParts, getOrdinaryAnnouncementTemplates, isLegacyLine6, isTerminalAnnouncement, getInStationTransferLines, getExitTransferLines, getLine, getPreset, getDisplayPreset, getBackToBackStyle, getTerminalEnglish, getRouteStations, getAdjacentStations, getRingDirection, shouldShowTerminal, parseProject, selectDisplayPreset, selectPreset, followsRouteTerminal, selectRouteDirection } from './data';
-import { TRAIN_NICKNAMES } from './nicknames';
-import { getOrderedRouteStations } from './data';
-import { ARROW_DIMENSION_LIMITS, BACK_SCREEN_STYLES, HOLD_TEXT_STYLE, LED_WIDTHS, LEGACY_LED_LIMITS, LEGACY_STAGE_LABELS, type ArrowDimension, type LegacyLedStageKind, type OrdinaryAnnouncementTemplates, type ScreenScope, type StudioState } from './model';
-import { getAdaptiveVisualDuration, getLedArrowDefaults, getLedTextColor, getScreenSize, renderScreen } from './renderer';
-import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration, type ExportSettings } from './export-settings';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDownToLine, AudioLines, BookOpen, ChevronRight, CircleHelp, Download, FileUp, FolderOpen, Headphones, Info, Layers3, Package, PanelRight, MapPin, Save, SlidersHorizontal, X } from 'lucide-react';
+import { DEFAULT_STATE, getOrdinaryAnnouncementTemplates, buildMessageParts, getLine, getPreset, getRouteStations, getOrderedRouteStations, parseProject, selectPreset } from './data';
+import { LED_WIDTHS, type OrdinaryAnnouncementTemplates, type ScreenScope, type StudioState, type Station } from './model';
+import { getAdaptiveVisualDuration, getScreenSize } from './renderer';
+import { SceneSettings } from './SceneSettings';
+import { AnimationSettings } from './AnimationSettings';
+import { SettingsNavigation, type SettingsTab } from './SettingsNavigation';
+import { AnnouncementTemplateEditor } from './AnnouncementTemplateEditor';
+import { ReferenceLibrary } from './ReferenceLibrary';
+import { PreviewStack } from './PreviewStack';
+import { MetroBanner } from './MetroBanner';
+import { SceneInfo } from './SceneInfo';
+import { PlaybackBar } from './PlaybackBar';
+import { Screen } from './Screen';
+import { useStudioAction } from './useStudioAction';
+import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration } from './export-settings';
 import { advancePlayback, playbackPosition } from './playback';
-import { getMarqueePause } from './marquee';
-import { getLegacyLedGaps } from './led-sequence';
 import { createVideoSource } from './video';
 import type { AudioWorkbenchHandle } from './AudioWorkbench';
-import { Field, NumericInput } from './FormFields';
+import { Field, Toggle } from './FormFields';
 import { readWorkbenchSnapshot, restoreWorkbenchSnapshot } from './workbench-storage';
 import { ScenePicker } from './ScenePicker';
 import { referencedAudioAssetIds, renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
@@ -21,7 +28,7 @@ import { IS_PAGES_BUILD } from './deployment';
 import { TimelineEditor } from './TimelineEditor';
 import { RouteChangeDialog } from './RouteChangeDialog';
 import type { CheckSource } from './timeline-preflight';
-import { LedColorInput, LedColorPreviewProvider, useLedPreviewState } from './LedColorInput';
+import { LedColorPreviewProvider } from './LedColorInput';
 import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTimelineScene, MAX_TIMELINE_SECONDS, parseTimeline, scheduleTimeline, type TimelineSegment } from './timeline';
 import { getSceneAudioContext, prepareTimelinePlayback } from './timeline-audio';
 import { createPortableProjectPackage, PROJECT_PACKAGE_EXTENSION, readProjectPackage, restorePronunciationClips } from './project-package';
@@ -34,9 +41,9 @@ import type { VoiceEngineStatus } from './voice-clone';
 const loadWorkbench = () => import('./AudioWorkbench');
 const loadVoice = () => import('./voice-clone');
 const TimelinePreflight = lazy(() => import('./TimelinePreflight').then(module => ({default: module.TimelinePreflight})));
-const AudioWorkbench = lazy(() => loadWorkbench().then(module => ({ default: module.AudioWorkbench })));
-const VoiceClonePanel = lazy(() => import('./VoiceClonePanel').then(module => ({ default: module.VoiceClonePanel })));
-const StationPronunciationPanel = lazy(() => import('./StationPronunciationPanel').then(module => ({ default: module.StationPronunciationPanel })));
+const AudioWorkbench = memo(lazy(() => loadWorkbench().then(module => ({ default: module.AudioWorkbench }))));
+const VoiceClonePanel = memo(lazy(() => import('./VoiceClonePanel').then(module => ({ default: module.VoiceClonePanel }))));
+const StationPronunciationPanel = memo(lazy(() => import('./StationPronunciationPanel').then(module => ({ default: module.StationPronunciationPanel }))));
 const VideoExportOptions = lazy(() => import('./VideoExportOptions'));
 
 /** 延迟跟随高频变化的值，用于避免逐字输入时反复触发音频合成。 */
@@ -55,8 +62,6 @@ const INITIAL_VOICE_STATUS: VoiceEngineStatus = { configured: false, status: 'un
 const START_VOICE_PROGRESS: AiGenerationProgress = { label: '正在准备朗读任务', completed: 0, total: 0 };
 const VIDEO_EXPORT_FORMAT = IS_PAGES_BUILD ? 'WebM' : 'MP4';
 const MOBILE_WORKBENCH = '(max-width: 650px), (max-width: 950px) and (max-height: 520px) and (orientation: landscape) and (pointer: coarse)';
-const SETTINGS_TABS = [['scene','线路车型'],['animation','动画'],['sound','声音']] as const;
-type SettingsTab = typeof SETTINGS_TABS[number][0];
 type MobileView = 'preview' | 'settings';
 type PlaybackMode = 'scene' | 'timeline';
 type ProjectTimeline = { mode: PlaybackMode; segments?: TimelineSegment[] };
@@ -90,23 +95,6 @@ function trackNotice(track?: PreparedTrack | null): string {
 function reusableTrack(track: PreparedTrack | null): PreparedTrack | null {
   return track?.retryable ? null : track;
 }
-const ANNOUNCEMENT_TEMPLATE_FIELDS = [
-  ['nextZh', '下一站中文模板'],
-  ['nextEn', '下一站英文模板'],
-  ['arrivalZh', '到站中文模板'],
-  ['arrivalEn', '到站英文模板'],
-] as const satisfies readonly [keyof OrdinaryAnnouncementTemplates, string][];
-const TERMINAL_TEMPLATE_KEYS = {
-  nextZh:'terminalNextZh', nextEn:'terminalNextEn', arrivalZh:'terminalArrivalZh', arrivalEn:'terminalArrivalEn',
-} as const;
-const TERMINAL_TEMPLATES = {
-  nextZh:TERMINAL_NEXT_DEFAULTS.chinese, nextEn:TERMINAL_NEXT_DEFAULTS.english,
-  arrivalZh:TERMINAL_ARRIVAL_DEFAULTS.chinese, arrivalEn:TERMINAL_ARRIVAL_DEFAULTS.english,
-};
-const arrowDimensionLabels: Record<ArrowDimension,string> = {
-  arrowShaftLength: '箭杆长度', arrowShaftThickness: '箭杆粗细',
-  arrowHeadLength: '箭头三角形高度', arrowHeadWidth: '箭头三角形底边',
-};
 function initialState() {
   try {
     const stored = parseProject(localStorage.getItem(STORAGE_KEY) || '');
@@ -123,66 +111,6 @@ function initialTimeline(): ProjectTimeline {
 }
 function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
-function formatTime(t: number) { return `${Math.floor(t / 60).toString().padStart(2,'0')}:${Math.floor(t % 60).toString().padStart(2,'0')}`; }
-function Screen({ state, time, scope, video, drawEnabled = true }: { state: StudioState; time: number; scope: ScreenScope; video?:HTMLVideoElement|null; drawEnabled?:boolean }) {
-  const ref = useRef<HTMLCanvasElement>(null); const size = getScreenSize(scope,state);
-  const frameState = useLedPreviewState(state, scope);
-  useEffect(() => {
-    if (!drawEnabled) return;
-    const draw = () => {if (ref.current) renderScreen(ref.current,frameState,time,scope,video ? {video} : undefined);};
-    draw(); video?.addEventListener('seeked',draw);video?.addEventListener('loadeddata',draw);
-    return () => {video?.removeEventListener('seeked',draw);video?.removeEventListener('loadeddata',draw);};
-  }, [frameState, time, scope, video, drawEnabled]);
-  const scopeNames:Record<ScreenScope,string>={all:'整组屏幕',overdoor:'车门上方显示屏',gangway:'贯通道显示屏',backToBack:'背靠背显示屏',tv:'车门旁电视'};
-  return <canvas ref={ref} width={size.width} height={size.height} role="img" className={`screen-canvas canvas-${scope}`} aria-label={`${scopeNames[scope]}：开往${state.direction || '未设置'}，${state.phase === 'arriving' ? '当前站' : '下一站'}${state.nextStation || '未设置'}`} />;
-}
-function LedFontSize({ value, onChange }: { value: number; onChange: (value: number) => void }) {
-  const min = 60, max = 160, step = 5, defaultSize = DEFAULT_STATE.fontScale;
-  const percent = Math.round(value * 100);
-  const adjust = (delta: number) => {
-    onChange(Math.min(max, Math.max(min, percent + delta)) / 100);
-  };
-  return <div className="field led-size-control">
-    <div className="led-size-heading">
-      <span className="field-label">LED 文字大小 · <output>{percent}%</output></span>
-      <button type="button" className="text-button led-size-reset" aria-label="恢复 LED 默认字号"
-        disabled={value === defaultSize} onClick={() => onChange(defaultSize)}>恢复默认</button>
-    </div>
-    <input aria-label="文字大小" aria-valuetext={`${percent}%`} type="range"
-      min={min / 100} max={max / 100} step={step / 100} value={value} onChange={e => onChange(e.currentTarget.valueAsNumber)}/>
-    <div className="led-size-stepper">
-      <button type="button" className="button secondary" aria-label="缩小 LED 字号"
-        disabled={value <= min / 100} onClick={() => adjust(-step)}><Minus size={16}/>缩小</button>
-      <button type="button" className="button secondary" aria-label="放大 LED 字号"
-        disabled={value >= max / 100} onClick={() => adjust(step)}><Plus size={16}/>放大</button>
-    </div>
-  </div>;
-}
-function AnnouncementTemplateEditor({title, prefix, note, getValue, onEdit, onReset}:{
-  title:string; prefix:'普通'|'终点'|'AI'; note:string; getValue:(key:keyof OrdinaryAnnouncementTemplates)=>string;
-  onEdit:(key:keyof OrdinaryAnnouncementTemplates,value:string)=>void; onReset:()=>void;
-}) {
-  return <details className="advanced-panel display-options">
-    <summary>{title}</summary>
-    <p className="inline-note">{note}</p>
-    <p className="inline-note">{'{terminal} 本次终点 · {terminalEn} 终点英文 · {station} 中文站名 · {stationEn} 英文站名 · {door} 左/右 · {doorEn} left/right · {transfer} 中文换乘 · {transferEn} 英文换乘 · {ring} 内/外圈 · {servicePrefix} 16 号线运行模式提示'}</p>
-    <p className="inline-note">可用换乘占位符指定提示位置，省略时按线路规则自动添加。</p>
-    {ANNOUNCEMENT_TEMPLATE_FIELDS.map(([key, name]) => {
-      const label = prefix === 'AI' ? `AI ${name}` : prefix + name;
-      return <Field key={key} label={label}>
-        <textarea aria-label={label} rows={3} maxLength={2000} value={getValue(key)}
-          onChange={e => onEdit(key,e.target.value)}/>
-      </Field>;
-    })}
-    <button className="text-button" aria-label={prefix === 'AI' ? '恢复本车型 AI 默认模板' :
-      prefix === '普通' ? '恢复本车型默认普通文案' : '恢复终点到站默认文案'} onClick={onReset}>
-      <RotateCcw size={13}/>恢复默认文案
-    </button>
-  </details>;
-}
-function Toggle({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
-  return <button type="button" className={`toggle ${checked ? 'on' : ''}`} role="switch" aria-checked={checked} aria-label={label} onClick={onChange}><span /></button>;
 }
 export default function App() {
   const [state, setState] = useState<StudioState>(initialState);
@@ -223,11 +151,13 @@ export default function App() {
   const messageEditor = useRef<HTMLTextAreaElement>(null);
   const focusMessageOnOpen = useRef(false);
   const [playing, setPlaying] = useState(false); const [time, setTime] = useState(0); const timeRef = useRef(0);
-  const [focus, setFocus] = useState<ScreenScope | null>(null); const [showSources, setShowSources] = useState(false);
-  const previewVisible = !focus && (!mobileLayout || mobileView === 'preview');
+  const [focus, setFocus] = useState<ScreenScope | null>(null);
+  const [showSources, setShowSources] = useState<'current' | 'guide' | false>(false);
+
   const [exportOpen, setExportOpen] = useState(false); const [scope, setScope] = useState<ScreenScope>('all');
   const [pendingPreset, setPendingPreset] = useState<string | null>(null);
   const activeDialog = pendingPreset ? 'route' : focus ? 'focus' : exportOpen ? 'export' : showSources ? 'sources' : null;
+  const previewVisible = !activeDialog && (!mobileLayout || mobileView === 'preview');
   const workbench = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const [exportSettings, setExportSettings] = useState(DEFAULT_EXPORT_SETTINGS);
@@ -248,11 +178,6 @@ export default function App() {
   const audioPlayAttempt = useRef<Promise<void> | null>(null);
   const videoInput = useRef<HTMLInputElement>(null);
   const preset = getPreset(state.presetId); const line = getLine(preset.line);
-  const displayPreset = getDisplayPreset(state);
-  const arrowDefaults = getLedArrowDefaults(state);
-  const ledTextColor = getLedTextColor(state, displayPreset.gangwayDisplay === 'none' ? 'backToBack' : 'gangway');
-  const legacyGaps = getLegacyLedGaps(state);
-  const marqueePause = getMarqueePause(state);
   // 站名逐字变化时先稳定再交给音频队列，避免每个字符都触发一次合成与进度归零。
   const audioStation=useDebouncedValue(`${state.nextStation}\u0000${state.nextStationEn}`);
   const [audioNextStation,audioNextStationEn]=audioStation.split('\u0000');
@@ -307,10 +232,10 @@ export default function App() {
   const cooldown = state.timelineCooldownSeconds ?? 0;
   const needsLocalSystemTrack = !IS_PAGES_BUILD && !useClone && !audioFile && !appliedQueue;
   const browserTimeline = IS_PAGES_BUILD && timelineActive && !audioFile && !appliedQueue;
-  const timingStateKey = timelineActive ? JSON.stringify({
+  const timingStateKey = useMemo(() => timelineActive ? JSON.stringify({
     ...state, ledTextColor: undefined, arrowColor: undefined, sound: undefined,
     volume: undefined, aiSpeechTemplates: undefined, aiSpeechText: undefined, pronunciations: undefined, timelineCooldownSeconds: undefined, loop: undefined,
-  }) : '';
+  }) : '', [timelineActive, state]);
   const visualSeconds = useMemo(() => timelineActive ? segments.map(segment => {
     const scene = getTimelineScene(state, segment);
     return Math.max(getAdaptiveVisualDuration(scene, 'gangway'), getAdaptiveVisualDuration(scene, 'backToBack'));
@@ -344,17 +269,8 @@ export default function App() {
   const previewDuration = timelineActive ? timelineDuration
     : usePreparedVoice && state.sound && readyScene ? Math.max(scenePreviewDuration, readyScene.seconds ?? audioSeconds) : scenePreviewDuration;
   const mixedQueueNotice = useMixedQueue ? trackNotice(timelineActive ? timelineAudio : readyScene) : '';
-  const routeStations=getRouteStations(state);
-  const terminalFollowsDirection = followsRouteTerminal(state);
-  const transferSummary = [
-    {label:'站内换乘', lines:getInStationTransferLines(state)},
-    {label:'出站换乘', lines:getExitTransferLines(state)},
-  ].filter(group => group.lines.length)
-    .map(group => group.label + ' ' + group.lines.map(n => `${n} 号线`).join('、')).join(' · ');
   const stationOptions = useMemo(() => [...new Map((line.branches?.flatMap(b=>b.stations)??line.stations).map(s=>[s.zh,s])).values()], [line]);
-  const stationSuggestions = line.id === '16' ? routeStations : stationOptions;
-  const adjacent=getAdjacentStations(state);
-  const customNeighbors=state.neighborMode==='custom'||!routeStations.some(s=>s.zh===state.nextStation.trim());
+  const stationSuggestions = useMemo(() => line.id === '16' ? getRouteStations(state) : stationOptions, [line, state, stationOptions]);
   const position = timelineActive && time === previewDuration
     ? previewDuration : playbackPosition(time,previewDuration,state.loop);
   const timelineFrame = timelineActive ? getTimelinePosition(playbackSegments, position) : null;
@@ -367,15 +283,7 @@ export default function App() {
   const phaseQueueName = workbenchContext.phase === 'arriving' ? '到站播报队列' : '预备播报队列';
   const previewTime = timelineActive ? timelineFrame?.time ?? 0 : time;
   const update = (patch: Partial<StudioState>) => setState(s => ({ ...s, ...patch }));
-  function updateLegacyDuration(kind:LegacyLedStageKind, seconds:number|undefined) {
-    setState(current => {
-      const durations = {...current.legacyStageSeconds};
-      if (seconds === undefined) delete durations[kind];
-      else durations[kind] = seconds;
-      return {...current, legacyStageSeconds: Object.keys(durations).length ? durations : undefined};
-    });
-  }
-  const tell = (message: string) => setNotice(message);
+  const tell = useCallback((message: string) => setNotice(message), []);
   const limitSidebar=(value:number)=>Math.max(260,Math.min(600,window.innerWidth-360,value));
 
   function changeMobileView(view: MobileView) {
@@ -402,7 +310,8 @@ export default function App() {
   }
 
   function openMessageEditor() {
-    if (messageEditor.current) {
+    if (mobileLayout) changeMobileView('settings');
+    if (messageEditor.current && (!mobileLayout || mobileView === 'settings')) {
       focusMessageEditor();
       return;
     }
@@ -410,10 +319,6 @@ export default function App() {
     setTab('scene');
     setAdvanced(true);
   }
-
-  useLayoutEffect(() => {
-    if (focusMessageOnOpen.current) focusMessageEditor();
-  }, [tab, advanced]);
 
   useEffect(() => {
     const query = window.matchMedia(MOBILE_WORKBENCH);
@@ -424,10 +329,15 @@ export default function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!restoreMobileScroll.current) return;
-    restoreMobileScroll.current = false;
-    window.scrollTo(0, mobileScroll.current[mobileView]);
-  }, [mobileView]);
+    // A direct link to a field takes precedence over the last mobile scroll position.
+    if (focusMessageOnOpen.current) {
+      restoreMobileScroll.current = false;
+      focusMessageEditor();
+    } else if (restoreMobileScroll.current) {
+      restoreMobileScroll.current = false;
+      window.scrollTo(0, mobileScroll.current[mobileView]);
+    }
+  }, [tab, advanced, mobileView]);
 
   useLayoutEffect(() => {
     const panel = dialog.current;
@@ -438,13 +348,13 @@ export default function App() {
     panel.querySelector<HTMLButtonElement>('.modal-heading button')?.focus({preventScroll:true});
     const handleTab = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
-      const controls = [...panel.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary')]
-        .filter(control => !control.matches(':disabled') && control.getClientRects().length > 0);
+      const controls = [...panel.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [tabindex]')]
+        .filter(control => control.tabIndex >= 0 && !control.matches(':disabled') && control.getClientRects().length > 0);
       const next = event.shiftKey ? controls.at(-1) : controls[0];
       const edge = event.shiftKey ? controls[0] : controls.at(-1);
       if (document.activeElement === edge || !panel.contains(document.activeElement)) {
         event.preventDefault();
-        next?.focus({preventScroll:true});
+        next?.focus();
       }
     };
     document.addEventListener('keydown', handleTab);
@@ -949,22 +859,6 @@ export default function App() {
       document.querySelectorAll<HTMLButtonElement>('#timeline-editor .tl-rail > button')[index]?.focus({preventScroll:true});
     });
   }
-  function editOrdinaryTemplate(key: keyof OrdinaryAnnouncementTemplates, value: string) {
-    setState(current => ({
-      ...current,
-      ordinaryTemplates: {
-        ...current.ordinaryTemplates,
-        [current.presetId]: { ...current.ordinaryTemplates?.[current.presetId], [key]: value },
-      },
-    }));
-  }
-  function resetOrdinaryTemplates() {
-    setState(current => {
-      const templates = { ...current.ordinaryTemplates };
-      delete templates[current.presetId];
-      return { ...current, ordinaryTemplates: templates };
-    });
-  }
   function editAiSpeechText(key: keyof OrdinaryAnnouncementTemplates, value?: string) {
     setState(current => {
       const text = { ...current.aiSpeechText };
@@ -988,42 +882,6 @@ export default function App() {
       delete templates[current.presetId];
       return { ...current, aiSpeechTemplates: Object.keys(templates).length ? templates : undefined };
     });
-  }
-  function changeDisplayLine(lineId: string) {
-    const source = lineId === line.id ? preset : PRESETS.find(p => p.line === lineId);
-    setState(s => selectDisplayPreset(s, source?.id));
-  }
-  function changeService16(mode:NonNullable<StudioState['serviceMode16']>){
-    const draft={...state,serviceMode16:mode},route=getOrderedRouteStations(draft);
-    const valid=route.some(s=>s.zh===state.nextStation.trim());
-    if(!valid && route.length){
-      const next=mode==='direct' ? route.at(-1) : route[Math.min(1,route.length-1)];
-      if(next) Object.assign(draft,{nextStation:next.zh,nextStationEn:next.en});
-    }
-    setState(draft);seek(0);
-  }
-  function changeDirection(value: string) {
-    setState(current => selectRouteDirection(current, value));
-  }
-  function changeBranch(id:string) {
-    const branch=line.branches?.find(b=>b.id===id);if(!branch)return;
-    const ends=[branch.stations[0].zh,branch.stations.at(-1)!.zh];
-    const oldEnds=routeStations.length>=2?[routeStations[0].zh,routeStations.at(-1)!.zh]:[];
-    const station=branch.stations.find(s=>s.zh===state.nextStation.trim())??branch.stations[Math.floor(branch.stations.length/2)];
-    const direction = ends.includes(state.direction.trim()) ? state.direction : ends[oldEnds.indexOf(state.direction.trim()) === 0 ? 0 : 1];
-    setState(selectRouteDirection({
-      ...state, routeBranch:id, terminalFollowsDirection, nextStation:station.zh, nextStationEn:station.en,
-      neighborMode:'auto', previousStation:'', previousStationEn:'', followingStation:'', followingStationEn:'',
-    }, direction));
-    seek(0);
-  }
-  function setNeighborMode(mode:'auto'|'custom') {
-    update({neighborMode:mode,...(mode==='custom'?{previousStation:state.previousStation||adjacent.previous?.zh||'',previousStationEn:state.previousStationEn||adjacent.previous?.en||'',followingStation:state.followingStation||adjacent.following?.zh||'',followingStationEn:state.followingStationEn||adjacent.following?.en||''}:{})});
-  }
-  function stationEnglish(value:string,oldName:string):string|undefined {
-    const match=stationOptions.find(s=>s.zh===value.trim());
-    if(match)return `${value.match(/^\s*/)?.[0]??''}${match.en}${value.match(/\s*$/)?.[0]??''}`;
-    return stationOptions.some(s=>s.zh===oldName.trim())?'':undefined;
   }
   async function saveCompleteProject() {
     if (projectOperation.current) return;
@@ -1121,7 +979,6 @@ export default function App() {
     } catch (err) { tell(controller.signal.aborted ? '已取消导出' : err instanceof Error ? err.message : '导出失败'); }
     finally { setVoiceProgress(null); setProgress(null); abortRef.current = null; }
   }
-  const directions = preset.line === '4' ? ['外圈','内圈'] : [...new Set((line.branches??[{stations:line.stations}]).flatMap(b=>[b.stations[0].zh,b.stations.at(-1)!.zh]))];
   const scopeNames: Record<ScreenScope,string> = { all:'整组屏幕', overdoor:'车门 / 车窗上方', gangway:'车厢连接处', tv:'车门旁电视',backToBack:'立柱背靠背显示屏' };
   const voiceGenerationNotice = voiceProgress && <AiGenerationStatus progress={voiceProgress} onCancel={() => {
     if (abortRef.current) abortRef.current.abort();
@@ -1136,10 +993,61 @@ export default function App() {
       : queueAudio.status === 'empty' ? '无可用片段，保持静音'
       : queueAudio.status === 'error' ? queueAudio.error : '已就绪，随报站阶段与站点自动切换';
 
+  const onSeek = useStudioAction(seek);
+  const onPronunciations = useStudioAction((pronunciations: StudioState['pronunciations']) => update({pronunciations}));
+  const onOpenLibrary = useStudioAction(() => {
+    if (!timelineActive) return;
+    setPlaying(false);
+    if (playbackPreparation.current) cancelVoicePreparation();
+  });
+  const onApplyAudio = useStudioAction((file: File | null, library: AudioLibraryState, result?: {missing:string[];retryable?:boolean}) => {
+    const mixed = library.aiSupplement?.[workbenchContext.phase] && result
+      ? {profiles: voiceProfiles, missing: result.missing, retryable: result.retryable} : undefined;
+    setAppliedQueue({library, context:workbenchContext, file, mixed});
+    setPlaying(false);
+    setAudioFile(null);
+    // Changing the queue invalidates prepared audio durations. Keep the current segment selected.
+    seek(timelineFrame ? getTimelineDuration(visualSchedule.segments.slice(0, timelineFrame.index)) : 0);
+    update({sound:true});
+  });
+  const onEditTimeline = useStudioAction(editTimeline);
+  const onCooldown = useStudioAction((value: number) => update({timelineCooldownSeconds:value}));
+  const onJump = useStudioAction(jumpToCheckedSegment);
+  const onPreset = useStudioAction(changePreset);
+  const openSources = useCallback(() => setShowSources('current'), []);
+  const onEdit = useStudioAction(timelineActive ? openTimelineEditor : openMessageEditor);
+  const onStation = useStudioAction((station:Station) => {
+    setPlaying(false);
+    update({nextStation:station.zh, nextStationEn:station.en});
+    seek(0);
+  });
+  const toggleFromKeyboard = useStudioAction(() => {
+    if (previewDuration) void togglePlay();
+  });
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          event.defaultPrevented || event.isComposing || document.querySelector('.aw-dialog')) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('button, input, select, summary, textarea, audio, video, a, [contenteditable], [role="separator"]')) return;
+      if ((!previewVisible && !focus) || !previewDuration) return;
+      event.preventDefault();
+      toggleFromKeyboard();
+    };
+    document.addEventListener('keydown', handle);
+    return () => document.removeEventListener('keydown',handle);
+  }, [toggleFromKeyboard, previewVisible, previewDuration, focus]);
+
+  const player = <PlaybackBar playing={playing} position={position} duration={previewDuration}
+    sound={playbackSound} timeline={timelineActive} preparing={preparingTimeline} loop={state.loop}
+    onSeek={onSeek} onTogglePlay={togglePlay} onToggleLoop={() => update({loop:!state.loop})}
+    onToggleSound={() => timelineActive ? toggleTimelineSound() : update({sound:!state.sound})}/>;
+  const settingsOnly = mobileLayout && mobileView === 'settings';
+
   return <LedColorPreviewProvider><div className="app-shell" data-mobile-view={mobileView}>
     <div ref={workbench}>
     <header className="topbar">
-      <div className="brand"><span className="brand-mark"><TrainFront size={23}/></span><span>沪上 <b>PIS</b><small>SHANGHAI METRO STUDIO</small></span><span className="version-tag">BETA 0.2</span></div>
+      <div className="brand"><img src={import.meta.env.BASE_URL+'metro.svg'} width="38" height="38" alt=""/><span>沪上 <b>PIS</b></span></div>
       <ScenePicker segments={segments} active={timelineActive} frameId={displayedSegment?.id} station={state.nextStation}
         saved={autosaveAvailable} onSelect={(mode, id) => {
           setPlaying(false);
@@ -1152,283 +1060,36 @@ export default function App() {
             changePlaybackMode(mode);
           }
         }}/>
-      <nav className="top-actions">
-        <button className="text-button" onClick={() => setShowSources(true)}><BookOpen size={16}/><span>车型资料</span></button>
-        <button className="icon-button" aria-label="导入项目" title="导入 JSON 或完整项目包" disabled={projectBusy} onClick={() => projectInput.current?.click()}><FolderOpen size={18}/></button>
-        <button className="button secondary save-project" onClick={() => { saveBlob(new Blob([JSON.stringify({
-          ...state, mode: projectTimeline.mode, timeline: projectTimeline.segments,
-        },null,2)],{ type:'application/json' }),`PIS-${preset.id}.json`); tell('项目已保存；媒体文件不包含在 JSON 中。'); }}><Save size={15}/>保存项目</button>
-        <button className="button primary" onClick={() => setExportOpen(true)}><ArrowDownToLine size={16}/>导出视频</button>
+      <nav className="top-actions" aria-label="项目操作">
+        <button className="text-button" aria-label="车型资料" title="车型资料与使用说明" onClick={openSources}><BookOpen size={17}/><span>车型资料</span><small>资料</small></button>
+        <button className="text-button" aria-label="导入项目" title="导入 JSON 或完整项目包" disabled={projectBusy} onClick={() => projectInput.current?.click()}><FolderOpen size={17}/><span>导入项目</span><small>导入</small></button>
+        <div className="save-actions">
+          <button className="button secondary save-project" aria-label="保存项目" title="保存项目设置为 JSON" onClick={() => {
+            saveBlob(new Blob([JSON.stringify({...state, mode:projectTimeline.mode, timeline:projectTimeline.segments},null,2)],
+              {type:'application/json'}),`PIS-${preset.id}.json`);
+            tell('项目已保存；媒体文件不包含在 JSON 中。');
+          }}><Save size={16}/><span>保存项目</span><small>保存</small></button>
+          <button className="button secondary save-package" type="button" aria-label="保存完整项目" title="保存项目包（含分镜、已用音频和视频）"
+            disabled={projectBusy} onClick={() => void saveCompleteProject()}><Package size={17}/><span>{projectBusy ? '处理中' : '保存项目包'}</span><small>{projectBusy ? '处理中' : '打包'}</small></button>
+        </div>
+        <button className="button primary" aria-label="导出视频" onClick={() => setExportOpen(true)}><ArrowDownToLine size={17}/>导出<span>视频</span></button>
       </nav>
     </header>
     {!autosaveAvailable && <p className="autosave-status" role="status"><Info size={16} aria-hidden="true"/>无法自动保存，请手动保存项目。</p>}
-    <div className="workspace">
+    <div className="workspace" role={settingsOnly ? 'main' : undefined}>
+      {settingsOnly && <h1 className="sr-only">沪上 PIS 报站工作台</h1>}
       <aside className="sidebar" id="workbench-settings" aria-labelledby="settings-heading" style={{'--sidebar-width':sidebarWidth?`${sidebarWidth}px`:undefined} as React.CSSProperties}>
-        <div role="separator" aria-label="调整场景设置宽度" aria-orientation="vertical" aria-valuemin={260} aria-valuemax={600} aria-valuenow={sidebarWidth??300} tabIndex={0} className="sidebar-resizer" title="拖动调整宽度；双击恢复默认" onPointerDown={e=>{resizeRef.current={x:e.clientX,width:e.currentTarget.parentElement!.getBoundingClientRect().width};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={e=>{if(resizeRef.current)setSidebarWidth(limitSidebar(resizeRef.current.width+e.clientX-resizeRef.current.x));}} onPointerUp={e=>{resizeRef.current=null;e.currentTarget.releasePointerCapture(e.pointerId);}} onLostPointerCapture={()=>{resizeRef.current=null;}} onDoubleClick={()=>setSidebarWidth(undefined)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();setSidebarWidth(limitSidebar(e.key==='Home'?260:e.key==='End'?600:(sidebarWidth??300)+(e.key==='ArrowRight'?20:-20)));}}}/>
-        <div className="sidebar-heading"><SlidersHorizontal size={17}/><h2 id="settings-heading">场景设置</h2><span>SCENE</span></div>
-        <div className="settings-tab-bar">
-          <div className="tabs" role="tablist" aria-label="设置分类" onKeyDown={event => {
-            const tabIndex = SETTINGS_TABS.findIndex(([id]) => id === tab);
-            const lastIndex = SETTINGS_TABS.length - 1;
-            let nextIndex: number;
-            switch (event.key) {
-              case 'ArrowLeft': nextIndex = (tabIndex + lastIndex) % SETTINGS_TABS.length; break;
-              case 'ArrowRight': nextIndex = (tabIndex + 1) % SETTINGS_TABS.length; break;
-              case 'Home': nextIndex = 0; break;
-              case 'End': nextIndex = lastIndex; break;
-              default: return;
-            }
-            event.preventDefault();
-            selectSettingsTab(SETTINGS_TABS[nextIndex][0]);
-            event.currentTarget.querySelectorAll('button')[nextIndex]?.focus({preventScroll:true});
-          }}>
-            {SETTINGS_TABS.map(([id,name]) => <button key={id} id={`settings-tab-${id}`} role="tab" aria-selected={tab === id}
-              aria-controls="settings-tab-panel" tabIndex={tab === id ? 0 : -1} className={tab === id ? 'active' : ''}
-              onClick={() => selectSettingsTab(id)}>{name}</button>)}
-          </div>
-        </div>
+        <div role="separator" aria-label="调整场景设置宽度" aria-orientation="vertical" aria-valuemin={260} aria-valuemax={600} aria-valuenow={sidebarWidth??332} tabIndex={0} className="sidebar-resizer" title="拖动调整宽度；双击恢复默认" onPointerDown={e=>{resizeRef.current={x:e.clientX,width:e.currentTarget.parentElement!.getBoundingClientRect().width};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={e=>{if(resizeRef.current)setSidebarWidth(limitSidebar(resizeRef.current.width+e.clientX-resizeRef.current.x));}} onPointerUp={e=>{resizeRef.current=null;e.currentTarget.releasePointerCapture(e.pointerId);}} onLostPointerCapture={()=>{resizeRef.current=null;}} onDoubleClick={()=>setSidebarWidth(undefined)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();setSidebarWidth(limitSidebar(e.key==='Home'?260:e.key==='End'?600:(sidebarWidth??332)+(e.key==='ArrowRight'?20:-20)));}}}/>
+        <SettingsNavigation tab={tab} onSelect={selectSettingsTab}/>
         <div className="sidebar-body" ref={settingsBody} id="settings-tab-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
-          {tab === 'scene' && <>
-            <div className="section-title"><span className="step">01</span><h3>选择列车</h3></div>
-            <Field label="运营线路"><div className="select-wrap"><span className="line-square" style={{background:line.color}}>{line.id}</span><select aria-label="运营线路" value={line.id} onChange={e => changePreset(PRESETS.find(p => p.line === e.target.value)!.id)}>{[...LINES].sort((a,b) => +a.id - +b.id).map(l => <option value={l.id} key={l.id}>上海地铁 {l.name}{l.id==='22'?'（崇明线 · 临时模拟）':''}</option>)}</select><ChevronDown size={14}/></div></Field>
-            <div className="field"><span className="field-label">列车车型 <span className="count">{PRESETS.filter(p => p.line === line.id).length} 款</span></span><div className="train-grid">{PRESETS.filter(p => p.line === line.id).map(p => <button key={p.id} className={`train-option ${preset.id === p.id ? 'selected' : ''}`} title={`${p.id} · ${p.nicknames?.join(' / ')||'暂无已核实别称'} · ${p.alias}`} onClick={() => changePreset(p.id)}><span>{p.name}{preset.id === p.id && <Check size={13}/>}</span><small>{p.nicknames?.[0]||'暂无已核实别称'}</small></button>)}</div></div>
-            <div className="preset-note"><Info size={14}/><p>{preset.description}<span className="preset-confidence">{preset.fidelity}</span><button onClick={() => setShowSources(true)}>查看资料与复刻说明 <ChevronRight size={11}/></button></p></div>
-            {line.id==='16'&&<Field label="16号线运行模式" hint="切换后线路图和相邻站按停站表显示；不在停站表的当前站会切换到有效站。"><select aria-label="16号线运行模式" value={state.serviceMode16??'local'} onChange={e=>changeService16(e.target.value as NonNullable<StudioState['serviceMode16']>)}><option value="local">普通车（站站停）</option><option value="express">大站车（六站）</option><option value="direct">直达车（两端终点）</option></select></Field>}
-            {line.branches && <Field label="运营支线" hint="选择完整支线路径，公共区段保持连通；也可自行填写方向和终点。"><select aria-label="运营支线" value={state.routeBranch||line.branches.find(b=>b.stations[0].zh===routeStations[0].zh&&b.stations.at(-1)!.zh===routeStations.at(-1)!.zh)?.id||line.branches[0].id} onChange={e=>changeBranch(e.target.value)}>{line.branches.map(b=><option value={b.id} key={b.id}>{b.name}</option>)}</select></Field>}
-            {line.id==='4'&&<Field label="环线运行方向"><div className="segmented" role="group" aria-label="环线运行方向"><button aria-label="内圈运行" aria-pressed={getRingDirection(state)==='内圈'} className={getRingDirection(state)==='内圈'?'active':''} onClick={()=>{update({ringDirection:'inner',direction:'内圈'});seek(0);}}>内圈运行</button><button aria-label="外圈运行" aria-pressed={getRingDirection(state)==='外圈'} className={getRingDirection(state)==='外圈'?'active':''} onClick={()=>{update({ringDirection:'outer',direction:'外圈'});seek(0);}}>外圈运行</button></div></Field>}
-            <Field label="行车方向" hint="可输入方向。选择线路内的站名时可联动终点。"><input aria-label="行车方向" list="directions" maxLength={100} value={state.direction} onChange={e=>changeDirection(e.target.value)}/><datalist id="directions">{directions.map(d=><option key={d} value={d}/>)}</datalist></Field>
-            <div className="section-divider"/>
-            <div className="section-title"><span className="step">02</span><h3>报站内容</h3><span className="live-label">实时更新</span></div>
-            <div className="segmented" role="group" aria-label="报站阶段"><button aria-pressed={state.phase === 'next'} className={state.phase === 'next' ? 'active' : ''} onClick={() => {update({phase:'next'});seek(0);}}>下一站</button><button aria-pressed={state.phase === 'arriving'} className={state.phase === 'arriving' ? 'active' : ''} onClick={() => {update({phase:'arriving'});seek(0);}}>到站</button></div>
-            <div className="setting-row">
-              <span>因故停留<small>在车内各屏显示双语停留提示。</small></span>
-              <Toggle checked={state.serviceHold === true} label="因故停留"
-                onChange={() => {update({serviceHold:!state.serviceHold});seek(0);}}/>
-            </div>
-            {state.serviceHold && <div className="display-options">
-              <div className="section-title"><h3>电视和门上屏的停留提示</h3></div>
-              <Field label="停留提示字体">
-                <select aria-label="停留提示字体" value={state.serviceHoldFont ?? HOLD_TEXT_STYLE.font}
-                  onChange={e => update({serviceHoldFont:e.target.value as StudioState['serviceHoldFont']})}>
-                  <option value="sans">黑体 / 无衬线</option><option value="serif">宋体 / 衬线</option><option value="mono">等宽</option>
-                </select>
-              </Field>
-              <Field label="停留提示字号（px）" hint="屏幕会自动换行，并在需要时调整字号以容纳中英文。">
-                <NumericInput label="停留提示字号" min={HOLD_TEXT_STYLE.minFontSize} max={HOLD_TEXT_STYLE.maxFontSize} step={1}
-                  value={state.serviceHoldFontSize ?? HOLD_TEXT_STYLE.fontSize} onChange={serviceHoldFontSize => update({serviceHoldFontSize})}/>
-              </Field>
-              <div className="hold-palette">
-                <Field label="停留提示字色"><input aria-label="停留提示字色" type="color"
-                  value={state.serviceHoldTextColor ?? HOLD_TEXT_STYLE.textColor} onChange={e => update({serviceHoldTextColor:e.target.value})}/></Field>
-                <Field label="停留提示底色"><input aria-label="停留提示底色" type="color"
-                  value={state.serviceHoldBackground ?? HOLD_TEXT_STYLE.background} onChange={e => update({serviceHoldBackground:e.target.value})}/></Field>
-              </div>
-            </div>}
-            <Field label="车站名称" hint={line.id === '16' ? '候选仅列本次列车的停靠站，也可输入自定义站名。' : '可输入任意站名，开头和结尾的空格会原样保留。'}><input aria-label="车站名称" list="stations" value={state.nextStation} maxLength={100} onChange={e => { const value=e.target.value;const s = stationOptions.find(s => s.zh === value.trim()); update({nextStation:value, ...(s ? {nextStationEn:`${value.match(/^\s*/)?.[0] ?? ''}${s.en}${value.match(/\s*$/)?.[0] ?? ''}`} : stationOptions.some(s=>s.zh===state.nextStation.trim())?{nextStationEn:''}:{})}); }}/><datalist id="stations">{stationSuggestions.map(s => <option value={s.zh} key={s.zh}/>)}</datalist></Field>
-            <Field label="英文站名"><input aria-label="英文站名" value={state.nextStationEn} maxLength={160} onChange={e => update({nextStationEn:e.target.value})}/></Field>
-            <Field label="换乘信息模式" hint="走字屏在下一站预告时显示换乘。AI 在下一站和到站时都可播报，混合队列也使用这里的线路设置。"><select aria-label="换乘信息模式" value={state.transferMode??'auto'} onChange={e=>update({transferMode:e.target.value as StudioState['transferMode']})}><option value="auto">按当前站自动识别</option><option value="custom">手动编辑换乘线路</option><option value="off">关闭换乘提示</option></select></Field>
-            {state.transferMode==='custom'&&<Field label="自定义换乘线路" hint="支持「2,4,9」「2号线、4号线」和「Line 2, Line 4」。自动排除本线路和重复编号。"><input aria-label="自定义换乘线路" maxLength={160} value={state.transferLines??''} onChange={e=>update({transferLines:e.target.value})}/></Field>}
-            {state.transferMode!=='off'&&<p className="inline-note">{transferSummary || '当前站无已识别的地铁换乘线路。'}</p>}
-            <Field label="相邻站模式" hint="手动模式可同时修改报站车站前后两站，适用于所有线路。"><select aria-label="相邻站模式" value={state.neighborMode??'auto'} onChange={e=>setNeighborMode(e.target.value as 'auto'|'custom')}><option value="auto">按线路自动匹配</option><option value="custom">手动编辑相邻站</option></select></Field>
-            {customNeighbors&&<div className="neighbor-panel">
-              <Field label="上一站名称"><input aria-label="上一站名称" list="stations" maxLength={100} placeholder={adjacent.previous?.zh||'上一站'} value={state.previousStation??''} onChange={e=>{const english=stationEnglish(e.target.value,state.previousStation??'');update({neighborMode:'custom',previousStation:e.target.value,...(english!==undefined?{previousStationEn:english}:{})});}}/></Field>
-              <Field label="上一站英文"><input aria-label="上一站英文" maxLength={160} value={state.previousStationEn??''} onChange={e=>update({neighborMode:'custom',previousStationEn:e.target.value})}/></Field>
-              <Field label="后一站名称"><input aria-label="后一站名称" list="stations" maxLength={100} placeholder={adjacent.following?.zh||'下一站'} value={state.followingStation??''} onChange={e=>{const english=stationEnglish(e.target.value,state.followingStation??'');update({neighborMode:'custom',followingStation:e.target.value,...(english!==undefined?{followingStationEn:english}:{})});}}/></Field>
-              <Field label="后一站英文"><input aria-label="后一站英文" maxLength={160} value={state.followingStationEn??''} onChange={e=>update({neighborMode:'custom',followingStationEn:e.target.value})}/></Field>
-            </div>}
-            <div className="setting-row"><span>显示终点站<small>{line.id==='4'?'关闭后电视下卡显示内外圈状态，到站报站不提示运行方向':'控制常规报站和各屏的终点字段；终点到站提示单独设置'}</small></span><Toggle checked={shouldShowTerminal(state)} label="显示终点站" onChange={()=>update({showTerminal:!shouldShowTerminal(state)})}/></div>
-            {line.id !== '4' && <div className="setting-row">
-              <span>终点站跟随行车方向<small>选择线路内的站点时自动同步。</small></span>
-              <Toggle checked={terminalFollowsDirection} label="终点站跟随行车方向"
-                onChange={() => setState(current => selectRouteDirection(
-                  {...current, terminalFollowsDirection:!terminalFollowsDirection}, current.direction
-                ))}/>
-            </div>}
-            <Field label="本次终点站" hint="可单独填写任意终点，保留站名前后的空格。">
-              <input aria-label="本次终点站" list="stations" value={state.terminal} maxLength={100}
-                onChange={e => update({terminal:e.target.value, terminalEn:'', terminalFollowsDirection:false})}/>
-            </Field>
-            <Field label="终点站英文" hint="留空时按内置站表补全；也可直接输入自己的英文。"><input aria-label="终点站英文" value={state.terminalEn ?? ''} placeholder={getTerminalEnglish({...state,terminalEn:''})} maxLength={160} onChange={e=>update({terminalEn:e.target.value})}/></Field>
-            <Field label="终点站报站模式" hint={line.id==='4'?'自动模式需开启显示终点且站名匹配自定终点；下一站与到站分别使用对应模板。':'自动匹配当前支线端点或本次自定终点；下一站与到站分别使用对应模板。'}><select aria-label="终点到站模式" value={state.terminalArrivalMode??'auto'} onChange={e=>update({terminalArrivalMode:e.target.value as StudioState['terminalArrivalMode']})}><option value="auto">自动识别终点站</option><option value="on">强制使用终点站报站文案</option><option value="off">关闭终点站专用文案</option></select></Field>
-            {isTerminalAnnouncement(state)&&!state.customMessage.trim()&&<p className="inline-note" role="status">{state.phase==='next'?'当前使用终点站下一站预告':'当前使用终点到站文案'}</p>}
-            <AnnouncementTemplateEditor title={`编辑普通报站文案 · ${preset.name}`} prefix="普通"
-              note="按运营车型自动保存。整项留空可隐藏对应语言。"
-              getValue={key => state.ordinaryTemplates?.[preset.id]?.[key] ?? getOrdinaryAnnouncementTemplates(state)[key]}
-              onEdit={editOrdinaryTemplate} onReset={resetOrdinaryTemplates}/>
-            <AnnouncementTemplateEditor title="编辑终点站文案" prefix="终点"
-              note="终点报站启用时使用这些模板。整项留空可隐藏对应语言。"
-              getValue={key => state[TERMINAL_TEMPLATE_KEYS[key]] ?? TERMINAL_TEMPLATES[key]}
-              onEdit={(key,value) => update({[TERMINAL_TEMPLATE_KEYS[key]]:value})}
-              onReset={() => update({
-                terminalNextZh:TERMINAL_TEMPLATES.nextZh, terminalNextEn:TERMINAL_TEMPLATES.nextEn,
-                terminalArrivalZh:TERMINAL_TEMPLATES.arrivalZh, terminalArrivalEn:TERMINAL_TEMPLATES.arrivalEn,
-              })}/>
-            {state.terminal !== state.direction && line.id !== '4' && <p className="inline-note">当前终点文字与行车方向不同，按自定义内容显示。</p>}
-            <div className="field">
-              <span className="field-label">开门方向</span>
-              <div className="segmented doors" role="group" aria-label="开门方向">
-                <button className={state.doorSide === 'left' ? 'active' : ''} aria-pressed={state.doorSide === 'left'} onClick={() => update({doorSide:'left'})}>
-                  <ArrowLeft size={15}/>左侧开门
-                </button>
-                <button className={state.doorSide === 'right' ? 'active' : ''} aria-pressed={state.doorSide === 'right'} onClick={() => update({doorSide:'right'})}>
-                  右侧开门<ArrowRight size={15}/>
-                </button>
-              </div>
-            </div>
-            <button className="advanced-toggle" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Settings2 size={14}/>高级文字设置<ChevronDown className={advanced ? 'rotated' : ''} size={14}/></button>
-            {advanced && <div className="advanced-panel"><div className="section-title"><h3>电视字段标题（可留空）</h3></div><Field label="车站字段标题"><input aria-label="车站字段标题" maxLength={160} value={state.stationLabel ?? '下一站'} onChange={e=>update({stationLabel:e.target.value})}/></Field><Field label="车站字段英文标题"><input aria-label="车站字段英文标题" maxLength={160} value={state.stationLabelEn ?? 'Next station'} onChange={e=>update({stationLabelEn:e.target.value})}/></Field><Field label="终点字段标题"><input aria-label="终点字段标题" maxLength={160} value={state.terminalLabel ?? '终点站'} onChange={e=>update({terminalLabel:e.target.value})}/></Field><Field label="终点字段英文标题"><input aria-label="终点字段英文标题" maxLength={160} value={state.terminalLabelEn ?? 'Terminal Station'} onChange={e=>update({terminalLabelEn:e.target.value})}/></Field><Field label="中英文间隔（空格）"><input aria-label="中英文间隔" type="number" min={0} max={20} value={state.gap} onChange={e => update({gap:Math.round(Math.max(0,Math.min(20,+e.target.value)))})}/></Field><Field label="完整滚动文案覆盖" hint="单行中英文可在动画页选择分段或跟随。覆盖文案按原文滚动，并随运营线路保存。"><textarea ref={messageEditor} aria-label="完整滚动文案覆盖" value={state.customMessage} maxLength={2000} rows={5} placeholder="输入自己的中英文滚动报站…" onChange={e => update({customMessage:e.target.value})}/></Field></div>}
-          </>}
-          {tab === 'animation' && <>
-            <div className="section-title"><Layers3 size={17}/><h3>PIS 屏幕样式</h3></div>
-            <Field label="样式线路" hint="可借用其他车型的车内屏幕。站名、方向、换乘和报站音频跟随运营线路。">
-              <select aria-label="样式线路" value={state.displayPresetId ? displayPreset.line : ''} onChange={e => changeDisplayLine(e.target.value)}>
-                <option value="">跟随当前车型</option>
-                {LINES.map(source => <option key={source.id} value={source.id}>{source.name}</option>)}
-              </select>
-            </Field>
-            {state.displayPresetId && <Field label="样式车型">
-              <select aria-label="样式车型" value={displayPreset.id} onChange={e => {
-                const id = e.target.value;
-                setState(s => selectDisplayPreset(s, id));
-              }}>
-                {PRESETS.filter(p => p.line === displayPreset.line).map(p =>
-                  <option key={p.id} value={p.id}>{p.name}{p.nicknames?.[0] ? ' · ' + p.nicknames[0] : ''}</option>
-                )}
-              </select>
-            </Field>}
-            <div className="section-divider"/>
-            <div className="section-title"><Clock3 size={17}/><h3>动画与时间</h3></div>
-            <Field label={`动画时长 · ${state.duration} 秒`} hint={timelineActive
-              ? '该设置用于单场景。连续报站按各分镜的画面、声音与冷却时间计时。'
-              : previewDuration > state.duration ? `预览已延长至 ${previewDuration} 秒，以播完当前内容。自定义导出使用上方时长。`
-              : '用于预览时间轴和自定义导出。'}><input aria-label="动画时长" type="range" min={3} max={120} value={state.duration} onChange={e => update({duration:+e.target.value})}/><div className="range-ends"><span>3 秒</span><span>120 秒</span></div></Field>
-            <Field label="连接处滚动速度（px/s）"><NumericInput label="滚动速度" value={state.speed} min={1} max={800} onChange={speed=>update({speed})}/></Field>
-            <Field label="电视滚动速度（px/s）"><NumericInput label="电视滚动速度" value={state.tvSpeed ?? state.speed} min={1} max={800} onChange={tvSpeed=>update({tvSpeed})}/></Field>
-            <Field label="背靠背滚动速度（px/s）"><NumericInput label="背靠背滚动速度" value={state.backToBackSpeed ?? state.speed} min={1} max={800} onChange={backToBackSpeed=>update({backToBackSpeed})}/></Field>
-            <button className="text-button" onClick={() => update({speed:354,tvSpeed:354,backToBackSpeed:354})}><RotateCcw size={13}/>恢复三屏速度为 354 px/s</button>
-            <Field label="滚动开始位置" hint="空白开始时，每轮文字在右侧屏外等待 1 秒；音频从第 0 秒开始。">
-              <select aria-label="滚动开始位置" value={state.scrollStart ?? 'text'} onChange={e => {update({scrollStart:e.target.value as StudioState['scrollStart']});seek(0);}}>
-                <option value="text">文字开始</option><option value="blank">空白开始</option>
-              </select>
-            </Field>
-            <details className="advanced-panel display-options"><summary>屏幕宽度</summary>
-              <p className="inline-note">宽度包含外框，按 2 px 调整。刷新后恢复默认；手动保存项目会记录宽度。</p>
-              <Field label="连接处屏幕宽度（px）"><NumericInput label="连接处屏幕宽度" value={state.gangwayWidth ?? LED_WIDTHS.gangway.default}
-                min={LED_WIDTHS.gangway.min} max={LED_WIDTHS.gangway.max} step={2} onChange={gangwayWidth=>update({gangwayWidth})}/></Field>
-              <Field label="背靠背屏幕宽度（px）"><NumericInput label="背靠背屏幕宽度" value={state.backToBackWidth ?? LED_WIDTHS.backToBack.default}
-                min={LED_WIDTHS.backToBack.min} max={LED_WIDTHS.backToBack.max} step={2} onChange={backToBackWidth=>update({backToBackWidth})}/></Field>
-              <button className="text-button" onClick={() => update({gangwayWidth:LED_WIDTHS.gangway.default,backToBackWidth:LED_WIDTHS.backToBack.default})}><RotateCcw size={13}/>恢复默认宽度</button>
-            </details>
-            <Field label="单行中英文衔接" hint="只影响单行屏；跟随模式保留所设空格间隔。"><select aria-label="单行中英文衔接" value={state.singleLineSequence??'separate'} onChange={e=>{update({singleLineSequence:e.target.value as StudioState['singleLineSequence']});seek(0);}}><option value="separate">中文完全出屏后再显示英文</option><option value="follow">英文紧跟在中文后面</option></select></Field>
-            <Field label="分开播报" hint="适用于车厢连接处屏，可和老老八模式一起用。">
-              <select aria-label="分开播报" value={state.gangwayLanguage ?? 'both'}
-                onChange={e => {update({gangwayLanguage:e.target.value as StudioState['gangwayLanguage']});seek(0);}}>
-                <option value="both">全部显示</option><option value="zh">只显示中文</option><option value="en">只显示英文</option>
-              </select>
-            </Field>
-            <div className="setting-row">
-              <span>老老八模式<small>连接处和背靠背屏依次显示终点、站名、换乘和英文。</small></span>
-              <Toggle checked={state.legacyAnnouncement === true} label="老老八模式"
-                onChange={() => {update({legacyAnnouncement:!state.legacyAnnouncement});seek(0);}}/>
-            </div>
-            {state.legacyAnnouncement && <div className="display-options">
-              <div className="setting-row">
-                <span>老老八模式英文滚动</span>
-                <Toggle checked={state.legacyEnglish !== false} label="老老八模式英文滚动"
-                  onChange={() => {update({legacyEnglish:state.legacyEnglish === false});seek(0);}}/>
-              </div>
-              <div className="legacy-fields">
-                <Field label="终点提示间距（空格）">
-                  <NumericInput allowEmpty label="终点提示间距" step={1} {...LEGACY_LED_LIMITS.gap}
-                    value={state.legacyTerminalGap} placeholder={String(legacyGaps.terminal)}
-                    onChange={legacyTerminalGap => update({legacyTerminalGap})}/>
-                </Field>
-                <Field label="下一站提示间距（空格）">
-                  <NumericInput allowEmpty label="下一站提示间距" step={1} {...LEGACY_LED_LIMITS.gap}
-                    value={state.legacyNextGap} placeholder={String(legacyGaps.next)}
-                    onChange={legacyNextGap => update({legacyNextGap})}/>
-                </Field>
-              </div>
-              <p className="inline-note">时长可设为 0.1–120 秒。留空时，静止段停留 2.5 秒，滚动段沿用屏幕速度。填写时长后，滚动段会调整速度，完整显示一遍。</p>
-              <div className="legacy-fields">
-                {(Object.entries(LEGACY_STAGE_LABELS) as [LegacyLedStageKind,string][]).map(([kind, label]) =>
-                  <Field key={kind} label={label + '（秒）'}>
-                    <NumericInput allowEmpty label={label} {...LEGACY_LED_LIMITS.seconds}
-                      value={state.legacyStageSeconds?.[kind]} placeholder="自动"
-                      onChange={seconds => updateLegacyDuration(kind,seconds)}/>
-                  </Field>
-                )}
-              </div>
-              <button className="text-button" onClick={() => {
-                update({legacyTerminalGap:undefined, legacyNextGap:undefined, legacyStageSeconds:undefined});
-                seek(0);
-              }}><RotateCcw size={13}/>恢复老老八默认设置</button>
-            </div>}
-            <div className="setting-row">
-              <span>LED 段间停顿<small>单行每段出屏后留白。双行等两行都出屏再停顿。</small></span>
-              <Toggle checked={marqueePause.enabled} label="LED 段间停顿"
-                onChange={() => {
-                  const enabled = !marqueePause.enabled;
-                  update({ marqueePauseEnabled: enabled,
-                    ...(enabled && marqueePause.seconds === 0 ? { marqueePauseSeconds: 1 } : {}) });
-                  seek(0);
-                }}/>
-            </div>
-            {marqueePause.enabled && <Field label="段间停顿时长（秒）">
-              <NumericInput label="段间停顿时长" min={.1} max={10} value={marqueePause.seconds}
-                onChange={marqueePauseSeconds => update({marqueePauseSeconds})}/>
-            </Field>}
-            <Field label="LED显示模式" hint="两行同速滚动。短句出屏后等待，两行一起开始下一轮。"><select aria-label="LED显示模式" value={state.displayMode??'normal'} onChange={e=>{update({displayMode:e.target.value as StudioState['displayMode']});seek(0);}}><option value="normal">普通模式（车型默认）</option><option value="zh-static-en-scroll">中文静止、英文滚动同时显示</option><option value="bilingual-static">中文、英文同时静止显示</option><option value="bilingual-scroll">中文滚动、英文滚动上下显示</option></select></Field>
-            <LedFontSize value={state.fontScale} onChange={fontScale => update({fontScale})}/>
-            {isLegacyLine6(displayPreset.id) && <div className="setting-row">
-              <span>中文细字（试用版）<small>字顶、字底对齐到中文区上下各第 2 排。LED 文字大小可调字宽。</small></span>
-              <Toggle checked={state.thinChineseLed === true} label="中文细字（试用版）"
-                onChange={() => update({thinChineseLed:!state.thinChineseLed})}/>
-            </div>}
-            <div className="display-options">
-              <Field label="LED 文字颜色" hint="选色后，连接处和背靠背屏的中英文会一起换色。">
-                <LedColorInput label="LED 文字颜色" field="ledTextColor" value={ledTextColor}
-                  onCommit={ledTextColor => update({ledTextColor})}/>
-              </Field>
-              {state.ledTextColor
-                ? <button className="text-button" onClick={() => update({ledTextColor:undefined})}><RotateCcw size={13}/>恢复默认文字颜色</button>
-                : <button className="text-button" onClick={() => update({ledTextColor})}>两屏使用当前颜色</button>}
-            </div>
-            <Field label="开门箭头位置" hint="选择“无”时文字使用整行。其他位置均在两端预留箭头空间。"><select aria-label="开门箭头位置" value={state.arrowPosition} onChange={e => update({arrowPosition:e.target.value as StudioState['arrowPosition']})}><option value="left">屏幕左侧</option><option value="right">屏幕右侧</option><option value="both">屏幕两侧</option><option value="hidden">隐藏箭头（保留位置）</option><option value="none">无（文字占满全宽）</option></select></Field>
-            <Field label="箭头颜色" hint="将箭头显示方式设为常亮即可即时查看选色。">
-              <LedColorInput label="箭头颜色" field="arrowColor" value={state.arrowColor || arrowDefaults.arrowColor}
-                onCommit={arrowColor => update({arrowColor})}/>
-            </Field>
-            <details className="advanced-panel display-options"><summary>箭头外观</summary>
-              <div className="arrow-dimensions">{(Object.keys(arrowDimensionLabels) as ArrowDimension[]).map(key =>
-                <Field key={key} label={arrowDimensionLabels[key] + '（点）'}>
-                  <NumericInput label={arrowDimensionLabels[key]} min={1} max={ARROW_DIMENSION_LIMITS[key]} step={1}
-                    value={state[key] ?? arrowDefaults[key]} onChange={n => update({[key]:n})}/>
-                </Field>)}</div>
-              <p className="inline-note">箭杆粗细最多等于三角形底边。向下箭头超过点阵高度时，箭杆和三角形会按比例缩短。</p>
-              <button className="text-button" onClick={() => update({
-                arrowColor:undefined, arrowShaftLength:undefined, arrowShaftThickness:undefined,
-                arrowHeadLength:undefined, arrowHeadWidth:undefined,
-              })}><RotateCcw size={13}/>恢复车型默认箭头</button>
-            </details>
-            <Field label="箭头显示方式" hint="常亮、闪烁和关闭均独立于报站阶段；隐藏位置优先隐藏箭头。"><select aria-label="箭头显示方式" value={state.arrowMode??'auto'} onChange={e=>update({arrowMode:e.target.value as StudioState['arrowMode']})}><option value="auto">车型默认（09A03/04常亮，其余到站闪烁）</option><option value="steady">常亮</option><option value="blink">闪烁</option><option value="off">关闭</option></select></Field>
-            {(state.arrowMode==='blink'||!state.arrowMode||state.arrowMode==='auto')&&<><Field label="箭头亮起时长（秒）" hint="输入0.1–30秒，默认1.5秒。"><NumericInput label="箭头亮起时长" value={state.arrowOnDuration??1.5} min={.1} max={30} onChange={arrowOnDuration=>update({arrowOnDuration})}/></Field><Field label="箭头熄灭时长（秒）"><NumericInput label="箭头熄灭时长" value={state.arrowOffDuration??1.5} min={.1} max={30} onChange={arrowOffDuration=>update({arrowOffDuration})}/></Field></>}
-            <div className="setting-row"><span>连续循环<small>预览连续运行，自定义导出中的音频可循环</small></span><Toggle checked={state.loop} label="循环播放" onChange={() => update({loop:!state.loop})}/></div>
-            <p className="inline-note">车型默认：09A03/04绿色箭头常亮；其他车型到站时按设定亮灭循环。也可主动选择任意显示方式。</p>
-            <div className="section-divider"/>
-            <div className="section-title"><Layers3 size={17}/><h3>背靠背显示屏</h3></div>
-            <div className="setting-row"><span>显示背靠背屏<small>单独放大、导出，整组画面同步包含</small></span><Toggle checked={state.backToBackEnabled!==false} label="显示背靠背屏" onChange={()=>update({backToBackEnabled:state.backToBackEnabled===false})}/></div>
-            <Field label="背靠背中文覆盖" hint="留空时同步当前报站文案。"><textarea aria-label="背靠背中文覆盖" rows={2} maxLength={2000} value={state.backToBackMessageZh??''} onChange={e=>update({backToBackMessageZh:e.target.value})}/></Field>
-            <Field label="背靠背英文覆盖"><textarea aria-label="背靠背英文覆盖" rows={2} maxLength={2000} value={state.backToBackMessageEn??''} onChange={e=>update({backToBackMessageEn:e.target.value})}/></Field>
-            <div className="tip-card"><Gauge size={20}/><h4>找到熟悉的滚动节奏</h4><p>拖动底部时间轴可逐帧预览。更换车型时，所有屏幕会使用同一个播放时间。</p></div>
-            <div className="section-divider"/>
-            <div className="section-title"><FileUp size={17}/><h3>电视节目视频</h3></div>
-            <button className="button secondary full-width" onClick={() => videoInput.current?.click()}><FileUp size={15}/>替换电视视频</button>
-            <p className="video-file-note">{videoFile ? videoFile.name : '使用内置动态占位视频'}<br/>视频静音循环，支持本地 MP4 / WebM，最大 100 MB。</p>
-            {videoFile && <button className="text-button" onClick={() => setVideoFile(null)}><RotateCcw size={13}/>恢复占位视频</button>}
-          </>}
+          {tab === 'scene' && <SceneSettings state={state} setState={setState} stationOptions={stationOptions}
+            stationSuggestions={stationSuggestions} changePreset={onPreset} seek={onSeek} advanced={advanced}
+            setAdvanced={setAdvanced} messageEditor={messageEditor} showSources={openSources}/>}
+          {tab === 'animation' && <AnimationSettings state={state} setState={setState} seek={onSeek}
+            timelineActive={timelineActive} previewDuration={previewDuration} videoFile={videoFile}
+            setVideoFile={setVideoFile} videoInput={videoInput}/>}
           {tab === 'sound' && <>
-            <div className="section-title"><AudioLines size={17}/><h3>播报与音源</h3></div>
+            <div id="setting-sound" className="section-title" tabIndex={-1}><AudioLines size={17} aria-hidden="true"/><h3>播报与音源</h3></div>
             <div className="setting-row"><span>开启声音<small>播放时联动播报</small></span><Toggle checked={state.sound} label="开启声音" onChange={() => update({sound:!state.sound})}/></div>
             <Field label="自动播报引擎">
               <select aria-label="自动播报引擎" value={voiceEngine} onChange={event => selectVoiceEngine(event.target.value === 'clone' ? 'clone' : 'system')}>
@@ -1488,94 +1149,65 @@ export default function App() {
             <div className="preset-note sound-note"><Info size={16}/><p>首版未附上海地铁原车录音。{IS_PAGES_BUILD ? '网页可将实录随 WebM 导出，系统语音仅供试听。站点替代语音合成需要本地版。' : '本地版可将连续报站的系统语音、队列替代语音和实录随 MP4 导出。单场景独立系统语音仅供试听。'}<br/>JSON 保存场景和分镜参数。选择「保存项目包」可一并带走音源、自定义电视视频和播报队列。</p></div>
           </>}
           {soundVisited && <div hidden={tab!=='sound'}>
+            <div className="section-divider"/>
+<div id="setting-voice" className="section-title" tabIndex={-1}><Headphones size={17} aria-hidden="true"/><h3>音色、发音与音源库</h3></div>
             <Suspense fallback={<p role="status">正在载入音色编辑…</p>}>
               <VoiceClonePanel onProfilesChange={applyVoiceProfiles} status={voiceStatus} active={tab === 'sound' && (!mobileLayout || mobileView === 'settings')}/>
             </Suspense>
             <Suspense fallback={<p role="status">正在载入车站发音卡…</p>}>
               <StationPronunciationPanel state={previewState} profiles={voiceProfiles} active={tab === 'sound' && (!mobileLayout || mobileView === 'settings')}
-                onChange={pronunciations => update({pronunciations})}/>
+                onChange={onPronunciations}/>
             </Suspense>
             <Suspense fallback={<p role="status">正在载入音频工作台…</p>}><AudioWorkbench ref={audioWorkbench} line={line.id} presetId={preset.id} context={workbenchContext}
             phaseContexts={workbenchPhases} stationOptions={stationSuggestions} voiceProfiles={voiceProfiles}
-            onOpen={() => {
-              if (!timelineActive) return;
-              setPlaying(false);
-              if (playbackPreparation.current) cancelVoicePreparation();
-            }}
-            onApply={(file, library, result) => {
-              const mixed = library.aiSupplement?.[workbenchContext.phase] && result
-                ? { profiles: voiceProfiles, missing: result.missing, retryable: result.retryable } : undefined;
-              setAppliedQueue({ library, context: workbenchContext, file, mixed });
-              setPlaying(false); setAudioFile(null);
-              // The new queue invalidates prepared audio durations. Keep the editor on this segment.
-              seek(timelineFrame ? getTimelineDuration(visualSchedule.segments.slice(0, timelineFrame.index)) : 0);
-              update({ sound: true });
-            }} onNotice={tell}/></Suspense></div>}
+            onOpen={onOpenLibrary} onApply={onApplyAudio} onNotice={tell}/></Suspense></div>}
         </div>
-        <div className="sidebar-footer"><span className="status-dot"/>本地工作区<span>无需登录 · 离线编辑</span></div>
+        <div className="sidebar-footer"><span className="status-dot"/>{IS_PAGES_BUILD ? "网页版" : "本地工作区"}<button onClick={() => setShowSources("guide")}><CircleHelp size={14}/>使用说明</button></div>
       </aside>
 
       <main className="main-panel" id="workbench-preview">
-        <div className="page-heading"><div><div className="eyebrow">PASSENGER INFORMATION SYSTEM</div><h1>让下一站，动起来<span>。</span></h1><p>还原熟悉的车厢视角，编排属于你的地铁报站。</p></div><div className="heading-graphic"><span/><TrainFront size={36}/><span/></div></div>
-        <div className="preview-toolbar">
-          <div className="toolbar-title">
-            <Layers3 size={17}/><strong>车厢多屏预览</strong><span className="preview-badge">同步场景</span>
-            <span className="mobile-model"><i style={{background:line.color}}/>{preset.id}</span>
-          </div>
-          <div className="preview-tools">
-            <span className={`running-state ${playing ? 'running' : ''}`} role={preparingTimeline && !voiceProgress || coolingDown ? 'status' : undefined}><i/>{preparingTimeline ? '正在准备声音' : coolingDown ? '切换冷却中' : playing ? '正在播放' : '已暂停'}</span>
-            <button className={`icon-button ${inspector ? 'active' : ''}`} aria-label="显示场景信息" title="显示场景信息" onClick={() => setInspector(!inspector)}><SlidersHorizontal size={16}/></button>
-          </div>
-        </div>
-        <div className="preview-mode-bar">
-          <div className="preview-mode-buttons" role="group" aria-label="报站播放模式">
+        <MetroBanner line={line} preset={preset} direction={previewState.direction}/>
+        <div className="preview-toolbar" id="preview-tools">
+          <h2><Layers3 size={20}/>多屏预览</h2>
+          <div className="preview-mode-bar">
+            <div className="preview-mode-buttons" role="group" aria-label="报站播放模式">
             <button type="button" aria-pressed={!timelineActive} onClick={() => changePlaybackMode('scene')}>单场景</button>
             <button type="button" aria-pressed={timelineActive} onClick={() => changePlaybackMode('timeline')}>连续报站</button>
           </div>
           {timelineActive && <button className="text-button preview-edit-timeline" type="button" onClick={openTimelineEditor}>编辑分镜<ChevronRight size={14}/></button>}
-          <button className="button secondary save-package" type="button" aria-label="保存完整项目" title="打包场景、分镜和已用音视频"
-            disabled={projectBusy} onClick={() => void saveCompleteProject()}><Package size={16}/>{projectBusy ? '处理中' : '保存项目包'}</button>
-        </div>
-        <div className="transport" role="group" aria-label="播放控制">
-          <div className="playback-buttons">
-            <button className="icon-button" aria-label="回到开头" onClick={() => seek(0)}><RotateCcw size={17}/></button>
-            <button className="play-button" aria-label={playing ? '暂停' : preparingTimeline ? '取消准备声音' : '播放'} disabled={!previewDuration} onClick={togglePlay}>
-              {playing ? <Pause size={19} fill="currentColor"/> : <Play size={19} fill="currentColor"/>}
-            </button>
-            <button className={`icon-button ${state.loop ? 'active' : ''}`} aria-label="切换循环播放" aria-pressed={state.loop} title="循环播放" onClick={() => update({loop:!state.loop})}>
-              <Repeat2 size={18}/>
-            </button>
+
           </div>
-          <span className="timecode">{formatTime(position)}<small> / {formatTime(previewDuration)}</small></span>
-          <div className="timeline">
-            <input aria-label="播放进度" aria-valuetext={`${formatTime(position)} / ${formatTime(previewDuration)}`} type="range" min={0} max={previewDuration} step={.01} value={position} disabled={!previewDuration} onChange={e => seek(+e.target.value)}
-              style={{'--progress':`${previewDuration ? position / previewDuration * 100 : 0}%`} as React.CSSProperties}/>
-            <div><span>00:00</span><span>{formatTime(previewDuration / 2)}</span><span>{formatTime(previewDuration)}</span></div>
+          <div className="preview-tools">
+            <span className={`running-state ${playing ? 'running' : ''}`} role={preparingTimeline && !voiceProgress || coolingDown ? 'status' : undefined}><i/>{preparingTimeline ? '正在准备声音' : coolingDown ? '切换冷却中' : playing ? '正在播放' : '已暂停'}</span>
+
+            <button className={`icon-button ${inspector ? 'active' : ''}`} aria-label="显示场景信息" title="显示场景信息" aria-pressed={inspector}
+              onClick={() => setInspector(!inspector)}><PanelRight size={17}/></button>
+            <button className="info-jump" aria-label="查看车站与场景信息" onClick={() => {
+              setInspector(true);
+              requestAnimationFrame(() => {
+                const info = document.getElementById('scene-info');
+                info?.focus({preventScroll:true});
+                info?.scrollIntoView({block:'start'});
+              });
+            }}><MapPin size={15}/><span>{previewState.nextStation || '场景信息'}</span><ChevronRight size={14}/></button>
           </div>
-          <button className="icon-button sound-control" aria-label={playbackSound ? '关闭声音' : '开启声音'}
-            title={timelineActive ? '仅切换预览声音，导出使用分镜音量' : undefined}
-            onClick={() => timelineActive ? toggleTimelineSound() : update({sound:!state.sound})}>
-            {playbackSound ? <Volume2 size={19}/> : <VolumeX size={19}/>}
-          </button>
-          <span className="fps-label">30 FPS</span>
         </div>
+        {player}
         <div className={`preview-layout ${!inspector ? 'no-inspector' : ''}`}>
-          <div className="preview-stack">
-            <section className="preview-card"><div className="card-heading"><div><span className="screen-number">01</span><h3>车门 / 车窗上方</h3><span className="hardware-tag">{displayPreset.mapPlacement || (displayPreset.style === 'paper' ? '纸质线路图' : displayPreset.style === 'dots' ? '闪灯线路图' : 'LCD 动态线路图')}</span></div><button className="icon-button" aria-label="放大车门上方屏幕" onClick={() => setFocus('overdoor')}><Expand size={15}/></button></div><div className="screen-stage overdoor-stage"><Screen drawEnabled={previewVisible} state={previewState} time={previewTime} scope="overdoor" video={video}/></div><div className="card-caption"><span className="caption-dot"/>线路信息与到站提示<span>{line.name} · {preset.id}</span></div></section>
-            <section className="preview-card"><div className="card-heading"><div><span className="screen-number">02</span><h3>车厢连接处上方</h3><span className="hardware-tag">{displayPreset.gangwayDisplay === 'none' ? '早期未配置' : displayPreset.gangwayDisplay === 'unverified' ? 'LED 示意 · 硬件待核' : displayPreset.ledProfile==='modern-single'?'黑玻璃 · 红色单行':displayPreset.ledProfile==='modern-dual'?(['09A03','09A04'].includes(displayPreset.id)?'黑玻璃 · 橙色双行':'黑玻璃 · 红色双行'):displayPreset.ledProfile==='large-dual'?'24行点阵 · 琥珀色双行':isLegacyLine6(displayPreset.id) ? '黄色点阵 · 绿箭头' : '圆点阵 LED'}</span></div><button className="icon-button" aria-label="放大连接处屏幕" onClick={() => setFocus('gangway')}><Expand size={15}/></button></div><div className="screen-stage gangway-stage"><Screen drawEnabled={previewVisible} state={previewState} time={previewTime} scope="gangway" video={video}/></div><div className="card-caption"><span className="caption-dot amber"/>中英文连续滚动<span>{previewState.speed} px/s</span></div></section>
-            <section className="preview-card tv-card"><div className="card-heading"><div><span className="screen-number">03</span><h3>车门旁电视</h3><span className="hardware-tag">{isLegacyLine6(displayPreset.id) ? 'LCD · 实拍参考' : 'LCD · 共享模板'}</span></div><button className="icon-button" aria-label="放大电视屏幕" onClick={() => setFocus('tv')}><Expand size={15}/></button></div><div className="tv-content"><div className="screen-stage tv-stage"><Screen drawEnabled={previewVisible} state={previewState} time={previewTime} scope="tv" video={video}/></div><div className="tv-description"><span className="tiny-label">ON-BOARD DISPLAY</span><h4>下一站的城市风景</h4><p>左侧视频、右侧可编辑站名，底部白底黑字提示；可替换自己的视频。</p><div><span style={{ background:line.color }}>{line.id}</span><strong>{previewState.nextStation || '自定义车站'}</strong><ArrowRight size={14}/></div><small>{previewState.nextStationEn}</small><button className="text-button replace-video" onClick={() => videoInput.current?.click()}><FileUp size={12}/>替换电视视频</button><button className="text-button" onClick={() => setFocus('tv')}>单独查看电视屏幕<Maximize2 size={12}/></button></div></div></section>
-            <section className="preview-card back-to-back-card"><div className="card-heading"><div><span className="screen-number">04</span><h3>立柱背靠背显示屏</h3><span className="hardware-tag">{displayPreset.backToBackDisplay==='present'?'双面 LED · 实拍参考':'双面 LED · 可选模拟'}</span><select className="back-style-select" aria-label="背靠背屏幕样式" value={getBackToBackStyle(state)} onChange={e => {update({backToBackStyle:e.target.value as StudioState['backToBackStyle']});seek(0);}}>{Object.entries(BACK_SCREEN_STYLES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></div><button className="icon-button" aria-label="放大背靠背屏幕" onClick={()=>setFocus('backToBack')}><Expand size={15}/></button></div><div className="screen-stage back-to-back-stage">{state.backToBackEnabled!==false?<Screen drawEnabled={previewVisible} state={previewState} time={previewTime} scope="backToBack"/>:<div className="disabled-screen"><p>背靠背屏已关闭</p><button className="button secondary" onClick={()=>update({backToBackEnabled:true})}>开启背靠背屏</button></div>}</div><div className="card-caption"><span className="caption-dot"/>{displayPreset.backToBackDisplay==='present'?'按用户参考模拟双面外壳，屏幕内容同步报站':'独立双面屏模拟；该车型的实际安装情况仍待核验'}<span>{previewState.backToBackSpeed ?? previewState.speed} px/s</span></div></section>
-            <div className="approximation-note"><Info size={13}/><span>屏幕外观按用户实拍及资料分型；未经核验的字库、改造版本和可选模块继续标明示意。</span></div>
-          </div>
-          {inspector && <aside className="inspector"><div className="inspector-heading"><Radio size={16}/><h3>场景信息</h3></div><div className="train-illustration"><div className="mini-train" style={{'--line-color':line.color} as React.CSSProperties}><div className="train-windows"><i/><i/><i/><i/></div><div className="train-stripe"/><div className="train-wheels"><i/><i/></div></div><div className="track"/></div><div className="inspector-train"><span className="line-pill" style={{background:line.color}}>{line.name}</span><h2>{preset.line === '22' ? preset.name : preset.id}</h2><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'}</p><small className="train-alias">{preset.alias}</small></div><dl className="info-list">{state.displayPresetId && <div><dt>屏幕样式</dt><dd>{getLine(displayPreset.line).name} · {displayPreset.name}</dd></div>}<div><dt>行车方向</dt><dd>{state.direction}</dd></div><div><dt>{previewState.phase==='arriving'?'到站':'下一站'}</dt><dd>{previewState.nextStation || '—'}</dd></div><div><dt>开门方向</dt><dd>{previewState.doorSide === 'right' ? '右侧' : '左侧'}{previewState.doorSide === 'right' ? <ArrowRight size={12}/> : <ArrowLeft size={12}/>}</dd></div><div><dt>动画时长</dt><dd>{previewDuration} 秒</dd></div><div><dt>音源</dt><dd>{!previewState.sound ? '已静音' : appliedQueue ? previewState.phase === 'arriving' ? '到站播报队列' : '预备播报队列' : audioFile ? '导入音源' : useClone ? 'AI 克隆语音' : '系统语音试听'}</dd></div></dl><div className="inspector-divider"/><span className="tiny-label">当前滚动文案</span><p className="message-preview">{buildMessage(previewState)}</p><button className="inspector-link" onClick={timelineActive ? openTimelineEditor : openMessageEditor}>{timelineActive ? '编辑分镜' : '编辑完整文案'}<ChevronRight size={13}/></button><div className="fidelity-label"><span/>雏形模拟<span>{displayPreset.gangwayDisplay === 'none' ? 'EARLY · NO LED' : displayPreset.gangwayDisplay === 'unverified' ? 'PIS · UNVERIFIED' : displayPreset.style === 'paper' ? 'PAPER + LED' : displayPreset.style === 'dots' ? 'DOT + LED' : 'LCD + LED'}</span></div></aside>}
+          <PreviewStack state={previewState} time={previewTime} drawEnabled={previewVisible} video={video}
+            videoName={videoFile?.name} focus={setFocus} replaceVideo={()=>videoInput.current?.click()}
+            changeStyle={backToBackStyle=>{update({backToBackStyle});seek(0);}} enableBack={()=>update({backToBackEnabled:true})}/>
+          {inspector && <SceneInfo state={previewState} timeline={timelineActive} duration={previewDuration}
+            onStation={onStation} onEdit={onEdit} notify={tell}
+            sound={!previewState.sound ? '已静音' : appliedQueue ? phaseQueueName : audioFile ? '导入音源' : useClone ? 'AI 克隆语音' : '系统语音试听'}/>}
         </div>
         {timelineActive && <TimelineEditor state={state} segments={segments} playbackSegments={playbackSegments}
           activeIndex={timelineFrame?.index ?? -1} playing={playing} cooldown={cooldown}
-          onCooldownChange={value => update({ timelineCooldownSeconds: value })} onChange={editTimeline} onSeek={seek}/>}
+          onCooldownChange={onCooldown} onChange={onEditTimeline} onSeek={onSeek}/>}
         {timelineActive && <Suspense fallback={<p role="status">正在载入分镜检查…</p>}>
-          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={jumpToCheckedSegment}/>
+          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={onJump}/>
         </Suspense>}
-        <div className="bottom-line"><span>SHANGHAI METRO PIS STUDIO</span><button onClick={() => setShowSources(true)}><CircleHelp size={12}/>使用说明与资料</button><span>每一站，都有自己的故事。</span></div>
+        <div className="bottom-line"><button onClick={() => setShowSources("guide")}><CircleHelp size={15}/>使用说明与资料</button></div>
       </main>
     </div>
     <nav className="mobile-navigation" aria-label="工作台视图">
@@ -1588,7 +1220,22 @@ export default function App() {
     <input type="file" accept="video/*" ref={videoInput} hidden onChange={e => {const file=e.target.files?.[0];if (file) {if (file.size > 100*1024*1024) tell('视频文件不能超过 100 MB'); else {setVideoFile(file);tell('已选择电视视频，加载后可播放；节目声音不会混入报站音轨。');}}e.target.value='';}}/>
     {voiceGenerationNotice && !activeDialog && <div className="ai-generation-floating">{voiceGenerationNotice}</div>}
     {notice && <div className="toast" role="status"><Info size={17}/>{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}><X size={15}/></button></div>}
-    {focus && <div className="modal-backdrop" onClick={() => setFocus(null)}><section ref={dialog} role="dialog" aria-modal="true" aria-label="单屏放大" className="focus-modal" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">FOCUSED PREVIEW</span><h2>{scopeNames[focus]}</h2></div><button className="icon-button" aria-label="关闭放大" onClick={() => setFocus(null)}><X size={20}/></button></div>{voiceGenerationNotice && <div className="ai-generation-in-dialog">{voiceGenerationNotice}</div>}<Screen state={previewState} time={previewTime} scope={focus} video={video}/><div className="focus-footer"><button className="button secondary" onClick={togglePlay}>{playing ? <Pause size={15}/> : <Play size={15}/>} {playing ? '暂停' : '播放'}</button><span>{formatTime(position)} / {formatTime(previewDuration)}</span><button className="button primary" onClick={() => {setScope(focus); setFocus(null); setExportOpen(true);}}><Download size={15}/>导出此屏幕</button></div></section></div>}
+    {focus && <div className="modal-backdrop" onClick={() => setFocus(null)}>
+      <section ref={dialog} role="dialog" aria-modal="true" aria-label="单屏放大" className="focus-modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-heading">
+          <h2>{scopeNames[focus]}</h2>
+          <button className="icon-button" aria-label="关闭放大" onClick={() => setFocus(null)}><X size={20}/></button>
+        </div>
+        {voiceGenerationNotice && <div className="ai-generation-in-dialog">{voiceGenerationNotice}</div>}
+        <Screen state={previewState} time={previewTime} scope={focus} video={video}/>
+        <div className="focus-footer">
+          {player}
+          <button className="button primary" onClick={() => {setScope(focus); setFocus(null); setExportOpen(true);}}>
+            <Download size={15}/>导出此屏幕
+          </button>
+        </div>
+      </section>
+    </div>}
     {pendingPreset && <RouteChangeDialog state={selectPreset(state, pendingPreset)} segments={segments} panelRef={dialog}
       onCancel={() => setPendingPreset(null)} onKeep={() => switchProjectRoute(false)} onRebuild={() => switchProjectRoute(true)}/>}
     {exportOpen && <div className="modal-backdrop" onClick={() => { if (progress === null) setExportOpen(false); }}>
@@ -1605,7 +1252,7 @@ export default function App() {
             duration={state.duration} onDuration={duration => update({duration})}/>
         </Suspense>
         {timelineActive && <Suspense fallback={<p role="status">正在检查分镜…</p>}>
-          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={jumpToCheckedSegment} exporting busy={progress !== null}/>
+          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={onJump} exporting busy={progress !== null}/>
         </Suspense>}
         <div className="export-facts">
           <span>{IS_PAGES_BUILD ? 'WebM · 浏览器录制' : 'MP4 · H.264'}</span>
@@ -1623,7 +1270,7 @@ export default function App() {
         {exportDuration > EXPORT_LIMITS.adaptiveDuration.max && <p className="error-note" role="alert">自适应时长超过 20 分钟。请提高滚动速度或选择自定义时长。</p>}
         {IS_PAGES_BUILD ? <p className="export-note">网页直接下载 WebM。需要 MP4 时可使用本地版。</p>
           : !backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}
-        {progress !== null && !voiceProgress && <div className="export-progress"><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}
+        {progress !== null && !voiceProgress && <div className="export-progress" role="progressbar" aria-label={exportStage} aria-valuenow={Math.round(progress*100)}><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}
         <div className="modal-actions">
           {!voiceProgress && <button className="button secondary" onClick={() => {if (progress !== null) abortRef.current?.abort(); else setExportOpen(false);}}>
             {progress === null ? '返回' : '取消导出'}
@@ -1634,6 +1281,7 @@ export default function App() {
         </div>
       </section>
     </div>}
-    {showSources && <div className="modal-backdrop" onClick={() => setShowSources(false)}><section ref={dialog} className="sources-modal" role="dialog" aria-modal="true" aria-label="车型资料与使用说明" onClick={e => e.stopPropagation()}><div className="modal-heading"><div><span className="tiny-label">REFERENCE LIBRARY</span><h2>车型资料与使用说明</h2></div><button className="icon-button" aria-label="关闭资料" onClick={() => setShowSources(false)}><X size={20}/></button></div><div className="sources-body"><p>这是可以继续迭代的雏形。屏幕结构以公开资料为参考，06C02/03 的黄色细点阵、绿色向下箭头和左视频右白底站名版式，已根据你提供的两张实拍校正。本轮已将其他车型的电视同步为用户指定共享模板；车型设备差异和逐帧时序按核验记录区分，不能据共享模板声称全车队实车版式一致。</p><h3>当前车型 · {preset.id}</h3><p>{preset.description}</p><a href={preset.source} target="_blank" rel="noreferrer">打开 {line.name} 车辆资料 ↗</a><p className="source-confidence">{preset.fidelity}</p><h3>车型别称</h3><p>{preset.nicknames?.join(' / ')||'暂无已核实别称'} · {preset.nicknameStatus==='verified'?'制造商或运营方曾采用':preset.nicknameStatus==='community'?'民间常用称呼':'待核实'}</p><p>{TRAIN_NICKNAMES[preset.id]?.note}</p>{preset.nicknameSource&&<a href={preset.nicknameSource} target="_blank" rel="noreferrer">查看本车型别称来源 ↗</a>}<h3>6 号线的四种差异</h3><ul><li>06C01：早期不设车内 LED 或闪灯线路图。</li><li>06C02：纸质线路图，贯通道细笔画黄色点阵和绿色向下箭头。</li><li>06C03：单点闪灯线路图，贯通道黄色 LED。</li><li>06C04：LCD 动态线路图，黑玻璃内红色双行LED、绿色水平箭头，另有立柱背靠背屏。</li></ul><p><a href="https://2427junction.com/chinashanghai06.html" target="_blank" rel="noreferrer">AC14 车内实拍参考 ↗</a> · <a href="https://jtw.sh.gov.cn/xydt/20211022/c097055c569547889c743e9a944f29e9.html" target="_blank" rel="noreferrer">上海交委：移动电视新增报站文字 ↗</a></p><h3>18号线最新站序</h3><p>政府2026年1月19日资料确认北端为康文路，新增通南路、长江西路、爱辉路、呼兰路、康文路五站，当前预设采用31座已运营站。江杨南路不纳入该次已开通站序。</p><p><a href="https://www.shanghai.gov.cn/nw17239/20260119/3d0f7925181544e589f8894a94b787f7.html" target="_blank" rel="noreferrer">政府线路说明 ↗</a> · <a href="https://touch.shio.gov.cn/jsp/zfxw_detail.jsp?id=20251229191716154" target="_blank" rel="noreferrer">市新闻办英文站名 ↗</a></p><h3>使用方式</h3><ol><li>选线路和车型，输入下一站；已收录站名会自动补全英语。</li><li>动画中调节速度、时长与箭头位置，点击每个屏幕右上角放大。</li><li>声音页可编排预备和到站队列，设置站点条件；{IS_PAGES_BUILD ? '实录可进入视频。队列系统替代语音需要本地版，独立系统语音仅供试听。' : '实录与队列系统替代语音可进入视频，独立系统试听不录入。'}</li><li>导出整组或单屏 {VIDEO_EXPORT_FORMAT}。导出期间保持浏览器在前台。</li><li>屏幕宽度仅在手动保存的项目中记录，其他场景参数自动保存在此浏览器。JSON 仅保存设置和素材引用。换电脑时请保存完整项目包（.pisp），可携带使用中的音频、视频和已采用的站名录音。</li></ol><h3>车型目录</h3><p>06C02/03采用用户实拍参考，其他车型的电视采用同一共享模板；右侧站名按当前参数完整显示，不复现拍摄刷新造成的缺字。普通单行版式按屏幕宽度分隔语言；双行中英文同速滚动、同时开始下一轮，所有车型可在动画页选择四种文字模式。箭头支持车型默认、常亮、闪烁、关闭，亮灭时长可分别设置；09A03/04按新图采用橙色双行和绿色常亮箭头。以下为首版提供按钮的车型，部分采用通用示意。逐车型核验记录见项目 docs/pis-audit-lines-1-9.md、docs/pis-audit-lines-10-18.md；不等同于全量现役清单。1—18号线已补全基础运营站表，5、10、11号线可选择支线路径；4号线单独选择内外圈和是否显示终点。历史版本英文拼写及实时运营时刻不在站表范围。</p><div className="source-preset-list">{PRESETS.map(p => <button key={p.id} className={p.id === preset.id ? 'selected' : ''} onClick={() => {changePreset(p.id); setShowSources(false);}}>{p.id}</button>)}</div></div></section></div>}
+    {showSources && <ReferenceLibrary preset={preset} panelRef={dialog} initialPage={showSources}
+      onClose={() => setShowSources(false)} onSelect={id => { changePreset(id); setShowSources(false); }}/>}
   </div></LedColorPreviewProvider>;
 }

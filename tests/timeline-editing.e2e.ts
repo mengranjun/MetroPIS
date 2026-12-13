@@ -1,0 +1,75 @@
+import { expect, test } from '@playwright/test';
+
+test('keyboard navigation previews the selected clip and undo restores a deleted clip and its overrides', async ({page}) => {
+  await page.setViewportSize({width: 360, height: 780});
+  await page.goto('/');
+  await page.getByRole('button', {name: '连续报站', exact: true}).click();
+  const editor = page.getByRole('region', {name: '连续报站分镜'});
+  const clips = editor.getByRole('group', {name: '片段预览'}).getByRole('button');
+  await clips.first().focus();
+  await page.keyboard.press('End');
+  await expect(clips.last()).toBeFocused();
+  await expect(clips.last()).toHaveAttribute('aria-current', 'step');
+  await page.keyboard.press('ArrowLeft');
+  await expect(clips.nth(2)).toBeFocused();
+  await expect(clips.nth(2)).toHaveAttribute('aria-pressed', 'true');
+  const message = editor.getByLabel('片段完整滚动文案');
+  await message.fill('请注意安全');
+  await editor.getByRole('button', {name: '删除片段'}).click();
+  await expect(clips).toHaveCount(3);
+  await editor.getByRole('button', {name: '撤销上一步分镜操作'}).click();
+  await expect(clips).toHaveCount(4);
+  await expect(clips.nth(2)).toBeFocused();
+  await expect(message).toHaveValue('请注意安全');
+  await page.keyboard.press('Home');
+  await expect(clips.first()).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(clips.nth(1)).toHaveAttribute('aria-current', 'step');
+  await expect(message).toHaveValue('');
+  await editor.getByRole('button', {name: '返回多屏预览'}).click();
+  const edit = page.locator('.preview-mode-bar').getByRole('button', {name: '编辑分镜'});
+  await expect(edit).toBeFocused();
+  await expect(edit).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});
+
+test('whole-route generation previews its size and discards undo after another edit', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: '连续报站', exact: true}).click();
+  const editor = page.getByRole('region', {name: '连续报站分镜'});
+  const clips = editor.getByRole('group', {name: '片段预览'}).getByRole('button');
+  const stops = await editor.getByLabel('时间轴起站').locator('option').count();
+  expect(stops).toBeGreaterThan(2);
+  await editor.getByRole('button', {name: '选择全程'}).click();
+  await expect(editor).toContainText(`${stops} 站，共 ${stops * 2} 段`);
+  page.once('dialog', dialog => dialog.accept());
+  await editor.getByRole('button', {name: '生成分镜'}).click();
+  await expect(clips).toHaveCount(stops * 2);
+  const undo = editor.getByRole('button', {name: '撤销上一步分镜操作'});
+  await undo.click();
+  await expect(clips).toHaveCount(4);
+  await editor.getByRole('button', {name: '复制片段'}).click();
+  await expect(undo).toBeVisible();
+  await editor.getByLabel('片段站名', {exact: true}).fill('自定义站');
+  await expect(undo).toHaveCount(0);
+  await expect(clips).toHaveCount(5);
+});
+
+test('an empty timeline keeps undo reachable and invalid durations preserve the last valid value', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: '连续报站', exact: true}).click();
+  const editor = page.getByRole('region', {name: '连续报站分镜'});
+  const remove = editor.getByRole('button', {name: '删除片段'});
+  for (let i = 0; i < 4; i++) await remove.click();
+  const undo = editor.getByRole('button', {name: '撤销上一步分镜操作'});
+  await expect(undo).toBeFocused();
+  await page.keyboard.press('Enter');
+  const duration = editor.getByLabel('片段时长（秒）');
+  await duration.fill('2.5');
+  await duration.fill('0.01');
+  await expect(duration).toHaveAttribute('aria-invalid', 'true');
+  await expect(editor.getByRole('alert')).toBeVisible();
+  await duration.blur();
+  await expect(duration).toHaveValue('2.5');
+  await expect(editor.getByRole('alert')).toHaveCount(0);
+});

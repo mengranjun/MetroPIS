@@ -1,3 +1,4 @@
+import { Play, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { AudioQueueContext } from './audio-library';
 import { hasPronunciationClips } from './pronunciation-clips';
@@ -41,7 +42,7 @@ export function QueuePlanPanel({ steps, profiles, context, candidate, failures, 
   }
   const waited = new Set<string>();
   return <details className="aw-ordered-plan">
-    <summary>分段试听与重做<span>{context.station || '当前站'} · 播放顺序</span></summary>
+    <summary>分段试听与重做<span>{context.station || '当前站'} · 播放顺序（{steps.length} 段）</span></summary>
     <p>按清单从上到下播放。单独试听会略过片段前的等待。重做后可对听两版，选好的片段会随队列保存。</p>
     <ol aria-label="实际播报顺序">
       {steps.map(step => {
@@ -63,12 +64,12 @@ export function QueuePlanPanel({ steps, profiles, context, candidate, failures, 
           {step.item.volume === 0 && !reason && <small>音量为零，此段播放时静音。</small>}
           {(!reason || ai && !missing) && <div className="aw-plan-actions">
             <button type="button" className="aw-text-button" onClick={() => onListen(step, 'current')}
-              aria-label={`试听${role}片段 ${text}`}>{hasCandidate ? '听当前版' : '试听此段'}</button>
+              aria-label={`试听${role}片段 ${text}`}><Play size={13} aria-hidden="true"/>{hasCandidate ? '听当前版' : '试听此段'}</button>
             {ai && !queueStepUnavailable(step, profiles, true) && <button type="button" className="aw-text-button" onClick={() => onListen(step, 'new')}
-              aria-label={`重做 AI 片段 ${text}`}>只重做此段</button>}
+              aria-label={`重做 AI 片段 ${text}`}><RefreshCw size={13} aria-hidden="true"/>只重做此段</button>}
             {hasCandidate && ai && candidate && <>
               <button type="button" className="aw-text-button" onClick={() => onListen(step, 'candidate')}>听新版</button>
-              <button type="button" className="aw-button" onClick={() => onChoose(step, candidate.file)}>采用新版</button>
+              <button type="button" className="aw-button aw-primary" onClick={() => onChoose(step, candidate.file)}>采用新版</button>
             </>}
             {ai && step.take && <button type="button" className="aw-text-button" onClick={() => onChoose(step)}>恢复自动补读</button>}
           </div>}

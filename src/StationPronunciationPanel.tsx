@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Check, Play, X } from 'lucide-react';
 import { getLine, getPreset } from './data';
 import { IS_PAGES_BUILD } from './deployment';
 import type { PronunciationReading, StationPronunciation, StudioState } from './model';
@@ -83,25 +84,32 @@ function ReadingEditor({language, displayName, saved, profile, save, listen, act
       }}>恢复{label}默认读法</button>}
     </div>
     {saved?.clipId && <button type="button" className="text-button" onClick={()=>void listenAdopted()}>
-      试听已采用的{label}样本{saved.voiceName && ' · '+saved.voiceName}
+      <Play size={13} aria-hidden="true"/>试听已采用的{label}样本{saved.voiceName && ' · '+saved.voiceName}
     </button>}
     {IS_PAGES_BUILD || !profile
       ? <small>{IS_PAGES_BUILD ? '生成新样本请使用本地版。项目包中已采用的站名样本仍可试听。' : `选择${label}参考音色后即可生成样本。`}</small>
       : <small>新样本使用「{profile.name}」。只生成这一站的{label}站名。</small>}
-    <div className="pron-takes">{versions.map(v => <div key={v} className="pron-take">
-      <strong>样本 {v}</strong>
-      {takes[v] && <small>{takes[v]?.text} · {takes[v]?.voice}</small>}
-      <div className="pron-actions">
-        <button type="button" className="text-button" aria-label={`生成${label}样本 ${v}`}
-          disabled={IS_PAGES_BUILD || !profile || !text.trim() || !!busy || saving} onClick={()=>void generate(v)}>
-          {busy===v?'生成中…':takes[v]?'重新生成':'生成'}</button>
-        {takes[v] && <>
-          <button type="button" className="text-button" aria-label={`试听${label}样本 ${v}`} onClick={()=>listen(takes[v]!.file,`${label} · 样本 ${v} · ${takes[v]!.text}`)}>试听</button>
-          <button type="button" className="text-button" aria-label={`采用${label}样本 ${v}`}
-            disabled={text.trim()!==takes[v]!.text || saving || !!busy} onClick={()=>void adopt(v)}>采用</button>
-        </>}
-      </div>
-    </div>)}</div>
+    <div className="pron-takes">{versions.map(v => {
+      const take = takes[v];
+      const adopted = take && saved?.clipId === take.id;
+      const stale = take && text.trim() !== take.text;
+      return <div key={v} className="pron-take" data-adopted={adopted}>
+        <strong>样本 {v} {adopted && <Check size={14} aria-label="已采用"/>}</strong>
+        {take && <small>{take.text} · {take.voice}</small>}
+        {stale && <small>朗读名已变，请重新生成。</small>}
+        <div className="pron-actions">
+          <button type="button" className="text-button" aria-label={`生成${label}样本 ${v}`}
+            disabled={IS_PAGES_BUILD || !profile || !text.trim() || !!busy || saving} onClick={()=>void generate(v)}>
+            {busy===v?'生成中…':take?'重新生成':'生成'}</button>
+          {take && <>
+            <button type="button" className="text-button" aria-label={`试听${label}样本 ${v}`}
+              onClick={()=>listen(take.file,`${label} · 样本 ${v} · ${take.text}`)}>试听</button>
+            <button type="button" className="text-button" aria-label={`采用${label}样本 ${v}`}
+              disabled={adopted || stale || saving || !!busy} onClick={()=>void adopt(v)}>{adopted?'已采用':'采用'}</button>
+          </>}
+        </div>
+      </div>;
+    })}</div>
     {busy && <button type="button" className="text-button" onClick={()=>controller.current?.abort()}>取消生成{label}样本</button>}
     {message && <p role="status">{message}</p>}
   </fieldset>;
@@ -132,11 +140,17 @@ function StationEditor({ state,profiles,onChange,active=true }:Props) {
       <option value="">当前分镜 · {state.nextStation || '未填写'}</option>
       {[...new Set([...stations.map(s=>s.zh),...savedStations])].map(s=><option value={s} key={s}>{s}</option>)}
     </select></label>
-    <p className="inline-note">屏幕显示 · {station || '未填写'}{stationEn && ' / '+stationEn}</p>
+    <p className="inline-note pron-station">屏幕显示 · {station || '未填写'}{stationEn && ' / '+stationEn}</p>
+    {savedStations.length > 0 && <div className="pron-saved" role="group" aria-label="已设置朗读名的车站">
+      <span>已设置</span>
+      {savedStations.map(name => <button key={name} type="button" aria-pressed={station === name}
+        onClick={() => setOther(name)}>{name}</button>)}
+    </div>}
     {station && pronunciationLanguages.map(language=><ReadingEditor key={JSON.stringify([line,station,language])} active={active}
       language={language} displayName={language === 'zh-CN' ? station : stationEn} saved={card?.readings[language]} profile={profiles[language]}
       save={value=>save(language,value)} listen={(file,label)=>setPlayer({url:URL.createObjectURL(file),label})}/>)}
     {player && <div className="pron-player"><small>{player.label}</small>
+      <button type="button" className="text-button" aria-label="关闭样本播放器" onClick={() => setPlayer(null)}><X size={16}/></button>
       <audio key={player.url} src={player.url} controls autoPlay aria-label="发音样本播放器"/></div>}
     <p className="inline-note">仅采用的版本会保存。完整项目包可带走录音，JSON 保留读法。A/B 候选仅供本次比较。</p>
   </>;

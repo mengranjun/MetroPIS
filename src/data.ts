@@ -57,8 +57,8 @@ function preset(id: string, line: string, alias: string, style: TrainPreset['sty
 }
 export const PRESETS: TrainPreset[] = [
   preset('06C01','6','早期阿尔斯通','paper','#f4b83d','门上纸质线路图；早期车内无贯通道 LED。此预设连接处显示“未配置”，电视为通用示意。'),
-  {...preset('06C02','6','纸花木兰','paper','#ffc22e','门上纸质线路图；贯通道细笔画黄色点阵与绿色向下箭头；电视按用户实拍采用左视频、右白底站名。','用户实拍参考 · 字库与时序近似'),manufacturer:'北车长春轨道客车',era:'2009—2010 年制造'},
-  {...preset('06C03','6','电花木兰','dots','#ffc22e','门上单点闪灯线路图；贯通道细笔画黄色点阵与绿色向下箭头；电视按用户实拍采用左视频、右白底站名。','用户实拍参考 · 字库与时序近似'),manufacturer:'北车长春轨道客车',era:'2011—2012 年制造'},
+  {...preset('06C02','6','纸花木兰','paper','#ffc22e','门上为纸质线路图。电视依照实拍，左侧播放视频，右侧在白底上显示站名。','车厢实拍参考 · 字库与时序近似'),manufacturer:'北车长春轨道客车',era:'2009—2010 年制造'},
+  {...preset('06C03','6','电花木兰','dots','#ffc22e','门上为单点闪灯线路图。电视依照实拍，左侧播放视频，右侧在白底上显示站名。','车厢实拍参考 · 字库与时序近似'),manufacturer:'北车长春轨道客车',era:'2011—2012 年制造'},
   {...preset('06C04','6','新一代花木兰','lcd','#ff4a35','门上 LCD 动态线路图，贯通道及中部红色 LED。','结构有资料 · LCD版式为近似'),manufacturer:'中车长春轨道客车',era:'2018—2020 年制造'},
   preset('01A05','1','经典纸质图','paper','#ff4e38','纸质线路图与端部红色 LED 的结构模拟，改造后的不同批次可能不同。'),
   preset('01A06','1','LCD 增购列车','lcd','#ff4e38','LCD 线路图、端部及中部红色 LED 的近似示意。'),
@@ -91,10 +91,10 @@ for (const item of PRESETS) {
   if (item.id === '06C01') item.gangwayDisplay='none';
   if (PIS_EVIDENCE[item.id]) Object.assign(item,PIS_EVIDENCE[item.id]);
   const display=DISPLAY_PROFILES[item.id];
-  if(display){item.ledProfile=display.ledProfile;item.ledColor=display.ledColor??item.ledColor;item.backToBackDisplay=display.backToBackDisplay;item.defaultArrowPosition=display.defaultArrowPosition??item.defaultArrowPosition;if(display.description)item.description+=` 本轮采用：${display.description}`;if(display.ledProfile!=='classic'){item.gangwayDisplay='led';item.fidelity='线路图按已有资料 · LED按本轮用户参考 · 字库近似';}}
+  if(display){item.ledProfile=display.ledProfile;item.ledColor=display.ledColor??item.ledColor;item.backToBackDisplay=display.backToBackDisplay;item.defaultArrowPosition=display.defaultArrowPosition??item.defaultArrowPosition;if(display.description)item.description+=` ${display.description}`;if(display.ledProfile!=='classic'){item.gangwayDisplay='led';item.fidelity='线路图参考现有资料 · LED 按所提供的样式模拟 · 字库近似';}}
   const nickname=TRAIN_NICKNAMES[item.id];
   if(nickname){item.nicknames=nickname.names;item.nicknameStatus=nickname.status;item.nicknameSource=nickname.source;}
-  if (item.line !== '6') item.description+=' 电视使用用户指定共享模板，非该车型专用图版核实结论。';
+  if (item.line !== '6') item.description+=' 电视使用共享模板，实车版式待核验。';
 }
 export const getPreset = (id: string): TrainPreset => PRESETS.find(p => p.id === id) ?? PRESETS[1];
 export const getDisplayPreset = (state: StudioState): TrainPreset => getPreset(state.displayPresetId ?? state.presetId);

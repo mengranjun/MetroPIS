@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Mic, Plus } from 'lucide-react';
+import { Mic, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import type { VoiceEngineStatus } from './voice-clone';
 import {
   deleteVoiceProfile, getActiveVoiceProfiles, loadVoiceProfiles, prepareVoiceReference, saveVoiceProfile,
@@ -51,6 +51,8 @@ function VoiceLanguageProfiles({ language, library, active }: {
   const profiles = library?.profiles.filter(profile => profile.language === language) ?? [];
   const selected = profiles.find(profile => profile.id === library?.selectedIds[language]);
   const showEditor = draft !== null && !parked;
+  const transcriptLength = draft ? [...draft.transcript.trim()].length : 0;
+  const tooLong = transcriptLength > MAX_VOICE_REFERENCE_TEXT;
   useEffect(() => {
     if (!active) {
       container.current?.querySelectorAll('audio').forEach(audio => audio.pause());
@@ -173,14 +175,15 @@ function VoiceLanguageProfiles({ language, library, active }: {
     </select>
 
     {!draft && selected && <div className="voice-clone-reference">
+      <details className="voice-transcript"><summary>查看参考原文</summary><p>{selected.transcript}</p></details>
       {selected.note && <p className="voice-clone-note">{selected.note}</p>}
       <AudioReference file={selected.file} label={`试听${label}参考录音`}/>
       <div className="voice-clone-actions">
-        <button className="text-button" type="button" disabled={pending} onClick={() => edit(selected)}>编辑音色</button>
-        <button className="text-button voice-clone-delete" type="button" disabled={pending} aria-expanded={confirmDelete}
-          onClick={() => { setNotice(''); setError(''); setConfirmDelete(!confirmDelete); }}>删除音色</button>
+        <button className="text-button" type="button" disabled={pending} onClick={() => edit(selected)}><Pencil size={13} aria-hidden="true"/>编辑音色</button>
+        <button className="text-button voice-clone-delete" type="button" disabled={pending} aria-expanded={confirmDelete} aria-controls={confirmDelete ? `${id}-confirm` : undefined}
+          onClick={() => { setNotice(''); setError(''); setConfirmDelete(!confirmDelete); }}><Trash2 size={13} aria-hidden="true"/>删除音色</button>
       </div>
-      {confirmDelete && <div className="voice-clone-confirm">
+      {confirmDelete && <div id={`${id}-confirm`} className="voice-clone-confirm" role="group" aria-label="确认删除音色">
         <p>删除「{selected.name}」及其本地录音？</p>
         <div className="voice-clone-actions">
           <button className="button secondary voice-clone-delete" type="button" disabled={pending} onClick={() => void remove(selected)}>确认删除</button>
@@ -207,7 +210,7 @@ function VoiceLanguageProfiles({ language, library, active }: {
       </label>
       <label className="voice-clone-field"><span>参考录音</span>
         <span className="voice-clone-picker">
-          <span className="button secondary" aria-hidden="true">{draft.file ? '更换录音' : '选择录音'}</span>
+          <span className="button secondary" aria-hidden="true"><Upload size={14}/>{draft.file ? '更换录音' : '选择录音'}</span>
           <input type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.opus,.flac,.webm"
             aria-describedby={`${id}-file-help${fileError ? ` ${id}-file-error` : ''}`} aria-invalid={!!fileError} disabled={pending}
             onChange={event => void chooseFile(event)}/>
@@ -221,10 +224,15 @@ function VoiceLanguageProfiles({ language, library, active }: {
         <AudioReference file={draft.file} label={`试听${label}参考录音`}/>
       </div>}
       <label className="voice-clone-field"><span>参考原文</span>
-        <textarea rows={3} required value={draft.transcript} disabled={pending} aria-describedby={`${id}-transcript-help`}
+        <textarea rows={3} required value={draft.transcript} disabled={pending} aria-invalid={tooLong} aria-describedby={`${id}-transcript-help`}
           onChange={event => updateDraft('transcript', event.currentTarget.value)}/>
       </label>
-      <p id={`${id}-transcript-help`} className="voice-clone-hint">逐字填写录音里实际说出的{label}内容，最多 {MAX_VOICE_REFERENCE_TEXT} 个字符。</p>
+      <p id={`${id}-transcript-help`} className="voice-clone-hint voice-transcript-help">
+        <span>逐字填写录音里的{label}内容。</span>
+        <span className={tooLong ? 'voice-clone-error' : undefined}>
+          {tooLong ? `超出 ${transcriptLength - MAX_VOICE_REFERENCE_TEXT} 字` : `${transcriptLength} / ${MAX_VOICE_REFERENCE_TEXT}`}
+        </span>
+      </p>
       <label className="voice-clone-field"><span>备注（可选）</span>
         <textarea rows={2} maxLength={1000} value={draft.note} disabled={pending}
           onChange={event => updateDraft('note', event.currentTarget.value)}/>
@@ -247,10 +255,12 @@ export function VoiceClonePanel({ onProfilesChange, status, active = true }: {
   const heading = useId();
   const [library, setLibrary] = useState<VoiceProfileLibrary | null>(null);
   const [error, setError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const notify = useRef(onProfilesChange);
 
   useEffect(() => { notify.current = onProfilesChange; }, [onProfilesChange]);
   useEffect(() => {
+    setError('');
     let disposed = false;
     let receivedUpdate = false;
     const unsubscribe = subscribeToVoiceProfiles(next => {
@@ -267,13 +277,15 @@ export function VoiceClonePanel({ onProfilesChange, status, active = true }: {
       if (!disposed && !receivedUpdate) setError(issue instanceof Error ? issue.message : '无法读取本地音色资料。');
     });
     return () => { disposed = true; unsubscribe(); };
-  }, []);
+  }, [loadAttempt]);
 
   return <section className="voice-clone-panel" aria-labelledby={heading}>
     <div className="section-title voice-clone-heading"><Mic size={17} aria-hidden="true"/><h3 id={heading}>自定义音色资料</h3></div>
     <p className="voice-clone-hint">请使用本人或已获授权的录音。资料保存在此浏览器，合成时会将对应的录音和原文交给本地服务。</p>
     {(!status.configured || status.status === 'error') && <p className="voice-clone-service">{status.message || '合成需连接本地音色服务。'}</p>}
-    {error ? <p className="voice-clone-error" role="alert">{error}</p> : <>
+    {error ? <div className="voice-clone-error" role="alert">{error}
+      <button type="button" className="text-button" onClick={() => setLoadAttempt(value => value + 1)}>重新读取音色</button>
+    </div> : <>
       {!library && <p className="voice-clone-hint" role="status">正在读取本地音色资料…</p>}
       <VoiceLanguageProfiles language="zh-CN" library={library} active={active}/>
       <VoiceLanguageProfiles language="en-US" library={library} active={active}/>

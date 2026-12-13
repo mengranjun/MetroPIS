@@ -25,8 +25,8 @@ export const TRAIN_NICKNAMES: Record<string, TrainNickname> = {
   '01A04': { names: ['伪八'], status: 'community', source: 'https://www.bilibili.com/video/BV1Wa4y1N7bE/' },
   '01A05': { names: ['胖头鱼'], status: 'community', source: departures },
   '01A06': { names: ['钢铁侠', '辐射眼'], status: 'verified', source: crrc, note: '“钢铁侠”有制造商文章佐证；“辐射眼”为早期车迷称呼，另见核验文档。两者均为民间昵称。' },
-  '01A07': { names: ['钢铁侠二世'], status: 'community', source: departures, note: '不能将01A06批次直接并入。' },
-  '01A08': { names: [], status: 'unverified', source: 'https://zh.wikipedia.org/wiki/上海轨道交通1号线', note: '无统一别称；未找到可核实的独立昵称记录，不按批次序号推造“钢铁侠三世”。' },
+  '01A07': { names: ['钢铁侠二世'], status: 'community', source: departures, note: '此称呼指 01A07 批次，01A06 的常用别称为“钢铁侠”。' },
+  '01A08': { names: [], status: 'unverified', source: 'https://zh.wikipedia.org/wiki/上海轨道交通1号线', note: '暂无统一别称。“钢铁侠三世”缺乏独立资料佐证。' },
 
   '02A01': { names: ['西瓜'], status: 'community', source: departures },
   '02A02': { names: ['青鱼'], status: 'community', source: departures, note: '“黑鱼”曾用于0243号车特定涂装，不能套用全型号。' },
@@ -35,7 +35,7 @@ export const TRAIN_NICKNAMES: Record<string, TrainNickname> = {
   '02A05': { names: ['绿灯侠'], status: 'verified', source: crrc, note: '制造商明确说明这是网友所取的民间昵称；非正式型号名。' },
 
   '03A01': { names: ['黄鱼'], status: 'community', source: departures },
-  '03A02': { names: ['包公'], status: 'community', source: departures, note: '与04A02共享此昵称；不强行要求每个型号有独有别称。' },
+  '03A02': { names: ['包公'], status: 'community', source: departures, note: '03A02 与 04A02 都有“包公”这一别称。' },
   '04A01': { names: ['奶嘴'], status: 'community', source: departures },
   '04A02': { names: ['包公'], status: 'community', source: departures, note: '借调3号线的部分车辆另被称为“叛徒包公”；这是调配范围称呼，不代表所有04A02。' },
 
@@ -71,19 +71,19 @@ export const TRAIN_NICKNAMES: Record<string, TrainNickname> = {
   '12A01': { names: ['雪碧'], status: 'community', source: departures },
   '12A02': { names: ['雪碧二世'], status: 'community', source: departures },
   '12A03': { names: ['雪碧三世'], status: 'community', source: arrivals },
-  '12A04': { names: [], status: 'unverified', source: 'https://zh.wikipedia.org/wiki/上海轨道交通12号线', note: '无统一别称；社区车型表昵称栏为空，未按序号自行命名“雪碧四世”。' },
+  '12A04': { names: [], status: 'unverified', source: 'https://zh.wikipedia.org/wiki/上海轨道交通12号线', note: '社区车型表未收录本型号别称。“雪碧四世”的说法尚待核实。' },
 
   '13A01': { names: ['奶粉'], status: 'community', source: departures },
   '13A02': { names: ['奶粉二世'], status: 'community', source: departures },
-  '13A03': { names: ['奶粉三世'], status: 'community', source: 'https://v.youku.com/v_show/id_XNjU2Mzk1MzM1Ng==.html', note: '证据较弱：Leolele189视频标题使用“奶粉三世13063”，13063属13A03；仅核对到搜索收录标题，未能打开视频。镜像昵称栏与原站空栏存在差异，不算独立佐证。' },
+  '13A03': { names: ['奶粉三世'], status: 'community', source: 'https://v.youku.com/v_show/id_XNjU2Mzk1MzM1Ng==.html', note: '此别称仅见于搜索收录的 Leolele189 视频标题“奶粉三世13063”。13063 属于 13A03，视频内容尚未核验。镜像页面的别称栏与原站空栏不一致，无法独立佐证。' },
   '14A01': { names: ['高达'], status: 'community', source: 'https://www.bilibili.com/video/BV1nM4y1F7oA/' },
   '15A01': { names: ['长鼻猴'], status: 'community', source: departures },
 
   '16A01': { names: ['抹茶'], status: 'community', source: departures, note: '原三节车及后续扩编/重联历史不等于16A02纯六节增购批次。' },
   '16A02': { names: ['抹茶二世'], status: 'community', source: 'https://www.bilibili.com/video/BV1AE411c7Lj/' },
-  '16A03': { names: [], status: 'unverified', source: 'https://zh.wikipedia.org/wiki/上海轨道交通16号线', note: '无统一别称；本轮未找到可核实的型号昵称记录，不自行命名“抹茶三世”。' },
+  '16A03': { names: [], status: 'unverified', source: 'https://zh.wikipedia.org/wiki/上海轨道交通16号线', note: '暂无统一别称。“抹茶三世”缺乏独立资料佐证。' },
   '17A01': { names: ['西柚'], status: 'community', source: departures },
   '17A02': { names: ['西柚二世'], status: 'community', source: 'https://www.bilibili.com/video/BV1rf421Q76x/' },
-  '18A01': { names: ['闪电侠'], status: 'community', source: 'https://www.bilibili.com/video/BV1Yv4y1o7Hd/', note: '用户给出的名称已获独立原始实拍及政务媒体收录佐证。' },
+  '18A01': { names: ['闪电侠'], status: 'community', source: 'https://www.bilibili.com/video/BV1Yv4y1o7Hd/', note: '原始实拍记录和政务媒体资料均可佐证这一别称。' },
   '18A02': { names: ['闪电侠二世'], status: 'community', source: 'https://www.bilibili.com/video/BV1WE411c7b8/', note: '原作者持续更新的亲自拍摄合集将18A01、18A02分列；合集初发日期不代表此分P拍摄时间。' },
 };

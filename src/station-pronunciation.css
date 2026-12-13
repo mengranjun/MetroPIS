@@ -1,9 +1,82 @@
-.pron-panel .pron-reading{margin:12px 0;padding:8px 10px;min-width:0;border:1px solid var(--border,#cbd5df);border-radius:8px}
-.pron-reading legend,.pron-take strong{font-size:.78rem;font-weight:650}
-.pron-reading label,.pron-player{display:grid;gap:4px}
-.pron-reading input,.pron-player audio{width:100%;min-width:0}
-.pron-actions{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px}
-.pron-takes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:7px}
-.pron-take small,.pron-reading>small,.pron-player small{display:block;overflow-wrap:anywhere;color:var(--muted,#506173)}
-.pron-reading .text-button{padding:4px 0}
-.pron-reading p{margin:5px 0;font-size:.78rem}
+.pron-panel .pron-reading {
+  margin: 12px 0;
+  padding: 10px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.pron-reading legend {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  padding: 0 5px;
+}
+.pron-reading label { display: grid; gap: 5px; font-size: 12px; }
+.pron-reading input, .pron-player audio { width: 100%; min-width: 0; }
+.pron-actions, .pron-saved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 7px 0;
+}
+.pron-saved { color: var(--muted); font-size: 12px; gap: 5px; }
+.pron-saved button {
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--ink);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.pron-saved button:hover, .pron-saved button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.pron-takes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 102px), 1fr));
+  gap: 7px;
+  margin-top: 9px;
+}
+.pron-take {
+  min-width: 0;
+  border-radius: 8px;
+  background: var(--soft);
+  padding: 9px;
+}
+.pron-take[data-adopted="true"] { background: var(--accent-soft); color: var(--accent); }
+.pron-take strong { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.pron-take .pron-actions { margin: 2px 0 0; }
+.pron-take small, .pron-reading > small, .pron-player small {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.pron-panel .pron-reading .text-button {
+  padding: 4px 0;
+  min-height: 32px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.pron-reading p { margin: 7px 0; color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
+.pron-player {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px;
+  border-radius: 9px;
+  padding: 9px;
+  background: var(--accent-soft);
+}
+.pron-player audio { grid-column: 1 / -1; height: 36px; }
+@media (max-width: 650px), (any-pointer: coarse) {
+  .pron-panel .pron-reading .text-button, .pron-saved button, .pron-player button, .pron-player audio { min-height: 44px; min-width: 44px; }
+}

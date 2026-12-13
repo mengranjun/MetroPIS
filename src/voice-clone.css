@@ -19,41 +19,41 @@
 }
 
 .voice-clone-hint,.voice-clone-service {
-  color:var(--color-text-secondary);
+  color:var(--muted);
 }
 
 .voice-clone-service {
   padding:7px 9px;
   border-radius:7px;
-  background:#f2f5f0;
+  background:var(--soft);
 }
 
 .voice-clone-language {
   display:grid;
-  gap:6px;
+  gap:8px;
   min-width:0;
   margin:0;
-  padding:0;
-  border:0;
+  padding:10px 12px;
+  border:1px solid var(--border);
+  border-radius:10px;
 }
 
 .voice-clone-language legend {
-  margin-bottom:6px;
-  padding:0;
-  color:#3a5147;
-  font-size:12px;
+  padding:0 5px;
+  color:var(--ink);
+  font-size:13px;
   font-weight:600;
 }
 
 .voice-clone-language select:disabled {
-  color:var(--color-text-secondary);
-  background:#f7f9f7;
+  color:var(--muted);
+  background:var(--soft);
   cursor:default;
 }
 
 .voice-clone-add {
   justify-self:start;
-  color:var(--green);
+  color:var(--accent);
 }
 
 .voice-clone-reference,.voice-clone-editor,.voice-clone-confirm {
@@ -65,6 +65,7 @@
 .voice-clone-reference audio {
   display:block;
   width:100%;
+  min-width:0;
   height:36px;
 }
 
@@ -78,7 +79,7 @@
   gap:5px;
   min-width:0;
   font-size:12px;
-  color:#3a5147;
+  color:var(--ink);
 }
 
 .voice-clone-picker {
@@ -97,7 +98,7 @@
 }
 
 .voice-clone-picker:hover .button {
-  background:#f3f6f2;
+  background:var(--accent-soft);
 }
 
 .voice-clone-picker:has(input:focus-visible) .button {
@@ -125,10 +126,11 @@
   padding:8px 9px;
   border:1px solid var(--border);
   border-radius:7px;
+  background:var(--soft);
 }
 
 .voice-clone-error,.voice-clone-panel .voice-clone-delete,.voice-clone-panel .voice-clone-delete:hover {
-  color:#9a343b;
+  color:#ac354e;
 }
 
 .voice-clone-panel :is(audio, input, select, textarea):focus-visible {
@@ -136,8 +138,53 @@
   outline-offset:2px;
 }
 
+.voice-clone-heading svg {
+  color:var(--accent);
+}
+.voice-clone-language .voice-clone-add {
+  justify-self:stretch;
+  justify-content:center;
+  padding:6px;
+  border-radius:8px;
+  background:var(--accent-soft);
+}
+.voice-clone-language :is(input,select,textarea) {
+  max-width:100%;
+}
+.voice-clone-language .voice-transcript-help {
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  gap:4px;
+  font-variant-numeric:tabular-nums;
+}
+.voice-transcript {
+  font-size:12px;
+  overflow-wrap:anywhere;
+  color:var(--muted);
+}
+.voice-transcript summary {
+  cursor:pointer;
+  padding:5px 0;
+  color:var(--accent);
+}
+.voice-transcript p {
+  margin:0;
+  white-space:pre-wrap;
+  line-height:1.6;
+}
+.voice-clone-language .voice-clone-field textarea[aria-invalid="true"] {
+  border-color:#ac354e;
+}
+.voice-clone-language .voice-clone-editor .voice-clone-picker input {
+  min-height:1px;
+}
+.voice-clone-panel .voice-clone-hint[role="status"] {
+  color:var(--accent);
+}
+
 @media (max-width:650px), (any-pointer:coarse) {
-  .voice-clone-panel :is(select, button, audio, .voice-clone-picker .button) {
+  .voice-clone-panel :is(select, button, audio, .voice-clone-picker .button, summary) {
     min-height:44px;
   }
 }

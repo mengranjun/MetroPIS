@@ -25,6 +25,23 @@
 | 文件 | 用途 |
 | --- | --- |
 | [`App.tsx`](src/App.tsx) | PIS 工作台主界面，管理场景设置、播放、项目存取和导出入口。 |
+| [`ScenePicker.tsx`](src/ScenePicker.tsx) | 在单场景和连续报站之间切换，按分镜标识定位片段。 |
+| [`MetroBanner.tsx`](src/MetroBanner.tsx) | 展示当前线路、车型、方向和随线路变色的上海地铁插画。 |
+| [`TrainIcon.tsx`](src/TrainIcon.tsx) | 提供车型选择图标，按线路色计算文字对比色。 |
+| [`SettingsNavigation.tsx`](src/SettingsNavigation.tsx) | 管理设置分组、键盘导航和跨页签快速定位。 |
+| [`SceneSettings.tsx`](src/SceneSettings.tsx) | 编辑运营线路、停靠站、开门方向、终点站及报站文案。 |
+| [`AnimationSettings.tsx`](src/AnimationSettings.tsx) | 配置显示车型、屏幕尺寸、速度、LED 文字、箭头和电视节目。 |
+| [`AnnouncementTemplateEditor.tsx`](src/AnnouncementTemplateEditor.tsx) | 共用的普通、终点和 AI 报站模板编辑器。 |
+| [`FormFields.tsx`](src/FormFields.tsx) | 提供带说明的字段、数值输入框和开关。 |
+| [`PreviewStack.tsx`](src/PreviewStack.tsx) | 编排四块同步屏幕及其放大、视频替换和样式选择入口。 |
+| [`Screen.tsx`](src/Screen.tsx) | 按屏幕类型刷新预览画布，门上线路图按闪灯周期更新。 |
+| [`PlaybackBar.tsx`](src/PlaybackBar.tsx) | 多屏预览和单屏放大共用的播放控制与时间轴。 |
+| [`SceneInfo.tsx`](src/SceneInfo.tsx) | 显示相邻站、换乘和当前文案，支持沿线切站、复制和跳转编辑。 |
+| [`ReferenceLibrary.tsx`](src/ReferenceLibrary.tsx) | 展示资料来源、可搜索的车型目录和使用说明。 |
+| [`TimelineEditor.tsx`](src/TimelineEditor.tsx) | 按运行区间生成分镜、调整片段参数和顺序，撤销最近一次结构改动。 |
+| [`TimelinePreflight.tsx`](src/TimelinePreflight.tsx) | 检查分镜站点和音源，定位需要修正的片段。 |
+| [`RouteChangeDialog.tsx`](src/RouteChangeDialog.tsx) | 说明切换线路对分镜的影响，提供保留和重建选项。 |
+| [`useStudioAction.ts`](src/useStudioAction.ts) | 保持事件回调引用稳定，避免播放时重复渲染未变的编辑面板。 |
 | [`AudioWorkbench.tsx`](src/AudioWorkbench.tsx) | 音频工作台界面，负责素材导入、编排、试听和应用阶段队列。 |
 | [`audio-library.ts`](src/audio-library.ts) | 在 IndexedDB 保存音频素材和队列，并解码、选取及混合适用片段。 |
 | [`audio-workbench.css`](src/audio-workbench.css) | 音频工作台弹窗、导入区、素材表和队列控件的样式。 |
@@ -52,7 +69,12 @@
 | [`route-data.ts`](src/route-data.ts) | 维护运营站序、支线走向及站点换乘关系。 |
 | [`route-data.test.ts`](src/route-data.test.ts) | 验证全线站表、支线连通性、环线及延伸改名。 |
 | [`service16.ts`](src/service16.ts) | 定义 16 号线普通车、大站车与直达车的停站和专属报站。 |
-| [`styles.css`](src/styles.css) | 定义工作台布局、主题、控件、预览和响应式样式。 |
+| [`styles.css`](src/styles.css) | 定义共享主题、控件、工作台布局和移动导航。 |
+| [`settings.css`](src/settings.css) | 设置侧栏、车型选择、字段分组和触屏控件。 |
+| [`preview.css`](src/preview.css) | 线路插画、预览布局、播放栏和场景信息的容器查询。 |
+| [`dialogs.css`](src/dialogs.css) | 单屏预览、视频导出、进度与提示消息。 |
+| [`reference-library.css`](src/reference-library.css) | 车型资料、目录筛选和使用说明。 |
+| [`timeline.css`](src/timeline.css) | 分镜编辑、预检和切换线路对话框。 |
 | [`use-queue-audio.ts`](src/use-queue-audio.ts) | 按当前站点和报站阶段生成音频，并取消已过期的准备任务。 |
 | [`video.ts`](src/video.ts) | 装载静音循环的电视视频，管理内置或导入素材及其资源释放。 |
 
@@ -124,6 +146,8 @@
 | [`studio-v6.e2e.ts`](tests/studio-v6.e2e.ts) | 覆盖显示控制及换乘设置保存、终点站模板和 09A03 导出。 |
 | [`studio-v9.e2e.ts`](tests/studio-v9.e2e.ts) | 检查侧栏尺寸、16 号线运行模式、英文字形和音频导出。 |
 | [`studio.e2e.ts`](tests/studio.e2e.ts) | 覆盖工作台编辑、预览、全目录渲染、移动端布局和 MP4 导出。 |
+| [`studio-navigation.e2e.ts`](tests/studio-navigation.e2e.ts) | 验证沿线切站、焦点、快捷键、车型检索、跨尺寸布局与闪灯重绘。 |
+| [`timeline-editing.e2e.ts`](tests/timeline-editing.e2e.ts) | 验证全程生成、键盘跳转、撤销和输入错误提示。 |
 | [`terminal-arrival.e2e.ts`](tests/terminal-arrival.e2e.ts) | 验证终点站双语模板编辑、09A02 预览和真实 MP4。 |
 | [`terminal-arrival.test.ts`](tests/terminal-arrival.test.ts) | 校验终点判断、下一站和到站措辞、占位符及项目兼容。 |
 | [`video.test.ts`](tests/video.test.ts) | 校验电视视频的加载、静音回放、取消和释放过程。 |
@@ -171,6 +195,7 @@
 | [`licenses/ark-pixel-ofl.txt`](public/licenses/ark-pixel-ofl.txt) | 随构建分发的细字点阵字模授权全文。 |
 | [`media/README.md`](public/media/README.md) | 说明电视默认视频的内容和来源。 |
 | [`media/pis-placeholder.mp4`](public/media/pis-placeholder.mp4) | 车门旁电视未导入素材时的内置循环视频。 |
+| [`metro.svg`](public/metro.svg) | 工作台标志和浏览器标签图标。 |
 
 ## 本地编辑器配置 · `.idea/`
 

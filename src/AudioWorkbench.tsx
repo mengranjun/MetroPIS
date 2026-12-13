@@ -1,8 +1,11 @@
 import { readWorkbenchSnapshot, writeWorkbenchSnapshot, restoreWorkbenchSnapshot, mergeProjectQueue } from './workbench-storage';
 /** 音频工作台界面，负责素材导入、编排、试听和应用阶段队列。 */
-import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react';
+import { memo, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowUp, Download, FolderOpen, Headphones, LoaderCircle, Music2, Play, Plus, Trash2, Upload, X } from 'lucide-react';
+import {
+  ArrowDown, ArrowUp, AudioLines, Check, Copy, Download, FolderOpen, Headphones, ListMusic,
+  LoaderCircle, MapPin, Music2, Play, Plus, Search, Trash2, Upload, X,
+} from 'lucide-react';
 import { LINES, PRESETS } from './data';
 import { IS_PAGES_BUILD } from './deployment';
 import { createAudioQueueItem, getAudioFallbackLanguage, importAudioFiles, inferAudioMetadata, removeAudioAsset, sortAudioAssets, type AudioAsset, type AudioAssetSort, type AudioLibraryState, type AudioMetadata, type AudioQueueContext, type AudioQueueItem } from './audio-library';
@@ -35,7 +38,7 @@ export interface AudioWorkbenchHandle {
 const emptyMetadata = (): AudioMetadata => ({ line: '', preset: '', language: '', recordedAt: '', note: '' });
 const preferenceKey = 'sh-pis-audio-workbench-v1';
 const audioAccept = 'audio/*,.wav,.mp3,.ogg,.m4a,.flac,.aac,.opus,.webm,.aiff,.aif';
-const compactWorkbench = '(max-width: 700px), (max-width: 950px) and (max-height: 520px) and (orientation: landscape) and (pointer: coarse)';
+const compactWorkbench = '(max-width: 800px), (max-width: 950px) and (max-height: 520px) and (orientation: landscape) and (pointer: coarse)';
 const phases = ['next', 'arriving'] as const;
 const queuePhase = (item: AudioQueueItem) => item.phase ?? 'next';
 const phaseLabel = (phase: AudioQueueContext['phase']) => phase === 'arriving' ? '到站播报队列' : '预备播报队列';
@@ -79,7 +82,10 @@ function readPreferences(): Preferences {
   } catch { return fallback; }
 }
 
-function dateLabel(timestamp: number) { return new Date(timestamp).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+const dates = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+function dateLabel(timestamp: number) { return Number.isFinite(timestamp) ? dates.format(timestamp) : '未知日期'; }
 function sizeLabel(bytes: number) { return bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : '音频操作失败，请重试。'; }
 function presetLabel(id: string) { const preset = PRESETS.find(item => item.id === id); return preset ? `${id} · ${preset.nicknames?.join(' / ') || preset.alias}` : id; }
@@ -97,6 +103,133 @@ function MetadataFields({ value, prefix, onChange }: { value: AudioMetadata; pre
     <label><span>语言</span><input aria-label={`${prefix}语言`} placeholder="中文 / 英文 / 双语" list="aw-languages" value={value.language} onChange={event => set('language', event.target.value)} /></label>
     <label><span>录制日期</span><input aria-label={`${prefix}录制日期`} type="date" value={value.recordedAt} onChange={event => set('recordedAt', event.target.value)} /></label>
     <label className="aw-note-field"><span>备注</span><textarea aria-label={`${prefix}备注`} rows={2} placeholder={prefix === '批量' ? '此后导入的文件统一附加此备注' : '录制地点、方向、站名或剪辑说明'} value={value.note} onChange={event => set('note', event.target.value)} /></label>
+  </div>;
+}
+
+const AssetRow = memo(function AssetRow({ asset, phase, selected, select, listen, add }: {
+  asset: AudioAsset;
+  phase: AudioQueueContext['phase'];
+  selected: boolean;
+  select: (id: string) => void;
+  listen: (asset: AudioAsset) => void;
+  add: (asset: AudioAsset) => void;
+}) {
+  const { metadata, duration, name } = asset;
+  const tags = [metadata.line && `${metadata.line} 号线`, metadata.preset, metadata.language, metadata.recordedAt];
+  return <div data-testid="audio-asset-row" className={`aw-asset-row ${selected ? 'aw-selected' : ''}`}>
+    <button type="button" className="aw-icon-button aw-audition" title="试听原始录音"
+      aria-label={`快速试听 ${name}`} onClick={() => listen(asset)}><Play size={15}/></button>
+    <button type="button" className="aw-asset-select" aria-label={`编辑素材 ${name}`}
+      aria-pressed={selected} title={name} onClick={() => select(asset.id)}>
+      <strong>{name}</strong>
+      <small>{tags.filter(Boolean).join(' · ') || '待填写素材信息'}</small>
+      <small>{duration !== undefined && `${duration.toFixed(2)} 秒 · `}{sizeLabel(asset.blob.size)} · 导入 {dateLabel(asset.importedAt)}</small>
+    </button>
+    <button type="button" className="aw-icon-button aw-add" aria-label={`加入队列 ${name}`}
+      title={`加入${phaseLabel(phase)}，可重复添加`} onClick={() => add(asset)}>
+      <Plus size={17}/><span>加入队列</span>
+    </button>
+  </div>;
+});
+
+function QueueRow({ rowId, item, asset, supplement, stationListId, status, index, total, update, move, duplicate, remove }: {
+  rowId: string;
+  item: AudioQueueItem;
+  asset?: AudioAsset;
+  supplement: boolean;
+  stationListId: string;
+  status?: string;
+  index: number;
+  total: number;
+  update: (patch: Partial<AudioQueueItem>) => void;
+  move: (direction: -1 | 1) => void;
+  duplicate: () => void;
+  remove: () => void;
+}) {
+  const cue = getQueueSpeechCue(item, asset);
+  const needsLanguage = item.announcementRole && item.announcementRole !== 'none' && !cue;
+  let fallbackLanguage = item.fallbackLanguage || 'zh-CN';
+  if (asset) {
+    try { fallbackLanguage = getAudioFallbackLanguage(item, asset); }
+    catch { /* 旧存档中的非法语言回退到默认，避免整块工作台白屏 */ }
+  }
+  return <div data-testid="audio-queue-row" id={rowId}
+    className={`aw-queue-row ${!item.enabled ? 'aw-skipped' : ''}`}>
+    <div className="aw-queue-title">
+      <label className="aw-checkbox">
+        <input type="checkbox" aria-label={`启用第 ${index + 1} 项`} checked={item.enabled}
+          onChange={event => update({ enabled: event.target.checked })} />
+        <span className="aw-queue-number">{String(index + 1).padStart(2, '0')}</span>
+      </label>
+      <strong title={asset?.name}>{asset?.name || '素材已丢失'}</strong>
+      <button type="button" className="aw-icon-button" aria-label={`复制第 ${index + 1} 项`} title="复制到下一项"
+        onClick={duplicate}><Copy size={15}/></button>
+      <button type="button" className="aw-icon-button aw-danger" aria-label={`移除第 ${index + 1} 项`} title="移除"
+        onClick={remove}><X size={16} /></button>
+    </div>
+    {status && <small className="aw-row-status">{status}</small>}
+    <div className="aw-queue-controls">
+      <label>等待 <input aria-label={`第 ${index + 1} 项等待秒数`} type="number" min={0} max={600} step={.1}
+        value={item.delayBefore} onChange={event => update({ delayBefore: Math.max(0, Math.min(600, Number(event.target.value) || 0)) })} /> 秒</label>
+      <label>音量 <input aria-label={`第 ${index + 1} 项音量百分比`} type="number" min={0} max={200} step={5}
+        value={Math.round(item.volume * 100)} onChange={event => update({ volume: Math.max(0, Math.min(200, Number(event.target.value) || 0)) / 100 })} /> %</label>
+      <div className="aw-reorder">
+        <button type="button" className="aw-icon-button" disabled={index === 0} aria-label={`上移第 ${index + 1} 项`}
+          title="上移" onClick={() => move(-1)}><ArrowUp size={15} /></button>
+        <button type="button" className="aw-icon-button" disabled={index === total - 1} aria-label={`下移第 ${index + 1} 项`}
+          title="下移" onClick={() => move(1)}><ArrowDown size={15} /></button>
+      </div>
+    </div>
+    <div className="aw-clip-cue">
+      <label>备注<input aria-label={`第 ${index + 1} 项备注`} placeholder={asset?.metadata.note || (queuePhase(item) === 'arriving' ? '例如「到了」' : '例如「下一站」')}
+        value={item.note ?? ''} onChange={event => update({ note: event.target.value })} /></label>
+      {supplement ? <>
+        <label>用途<select aria-label={`第 ${index + 1} 项片段用途`} value={item.announcementRole ?? ''}
+          onChange={event => update({ announcementRole: (event.target.value || undefined) as AudioQueueItem['announcementRole'] })}>
+          <option value="">{!item.announcementRole && cue ? `自动 · ${roleLabels[cue.role]}` : '自动识别'}</option>
+          {Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
+        </select></label>
+        <label>语言<select aria-label={`第 ${index + 1} 项补读语言`} value={item.announcementLanguage ?? ''}
+          onChange={event => update({ announcementLanguage: (event.target.value || undefined) as AudioQueueItem['announcementLanguage'] })}>
+          <option value="">{needsLanguage ? '请选择语言' : !item.announcementLanguage && cue ? `自动 · ${languageLabels[cue.language]}` : '自动'}</option>
+          {Object.entries(languageLabels).map(([language, label]) => <option key={language} value={language}>{label}</option>)}
+        </select></label>
+      </> : cue && <span>{roleLabels[cue.role]} · {languageLabels[cue.language]}</span>}
+    </div>
+    <div className="aw-queue-rules">
+      <div className="aw-rule-station">
+        <label className="aw-checkbox">
+          <input type="checkbox" aria-label={`第 ${index + 1} 项终点标签`} checked={item.terminalTag ?? false}
+            onChange={event => update({ terminalTag: event.target.checked })} />终点标签（仅作备注）
+        </label>
+        <label>适用站点
+          <input aria-label={`第 ${index + 1} 项站点`} list={stationListId} placeholder="留空适用于所有站点"
+            value={item.station ?? ''} onChange={event => update({ station: event.target.value })} />
+        </label>
+      </div>
+      <label className="aw-mismatch">站点不匹配时
+        <select aria-label={`第 ${index + 1} 项站点不匹配时`} value={item.mismatch ?? 'skip'}
+          onChange={event => update({ mismatch: event.target.value as 'skip' | 'speak' })}>
+          <option value="skip">跳过此项（含等待）</option>
+          <option value="speak" disabled={IS_PAGES_BUILD}>{IS_PAGES_BUILD ? '系统语音替代实录（本地版）' : '系统语音替代实录'}</option>
+        </select>
+      </label>
+      {item.mismatch === 'speak' && <div className="aw-speech-fields">
+        <label>替代文本
+          <input aria-label={`第 ${index + 1} 项语音替代文本`} placeholder="{station}" value={item.fallbackText ?? ''}
+            onChange={event => update({ fallbackText: event.target.value })} />
+        </label>
+        <label>语言
+          <select aria-label={`第 ${index + 1} 项语音替代语言`} value={fallbackLanguage}
+            onChange={event => update({ fallbackLanguage: event.target.value })}>
+            <option value="zh-CN">中文</option>
+            <option value="en-US">英文</option>
+            {!['zh-CN', 'en-US'].includes(fallbackLanguage) && <option value={fallbackLanguage}>{fallbackLanguage}</option>}
+          </select>
+        </label>
+        <p>{'留空读当前站名。可用变量有 {station} 中文站名、{stationEn} 英文站名、{messageZh} 中文播报和 {messageEn} 英文播报。仍保留此项等待和音量。'}</p>
+      </div>}
+    </div>
   </div>;
 }
 
@@ -123,7 +256,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   const id = useId();
   const stationListId = `${id}-stations`;
   const phasePanelId = `${id}-phase`;
-  const bodyRef = useRef<HTMLDivElement>(null), assetsViewRef = useRef<HTMLButtonElement>(null), undoRef = useRef<HTMLButtonElement>(null);
+  const assetsViewRef = useRef<HTMLButtonElement>(null), undoRef = useRef<HTMLButtonElement>(null);
   const cancelCompileRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null), launcherRef = useRef<HTMLButtonElement>(null), dialogRef = useRef<HTMLElement>(null), audioRef = useRef<HTMLAudioElement>(null);
   const controllerRef = useRef<AbortController | null>(null), saveVersion = useRef(0), importLock = useRef(false);
@@ -132,16 +265,27 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   const assetsById = useMemo(() => new Map(library.assets.map(asset => [asset.id, asset])), [library.assets]);
   const selected = assetsById.get(preferences.selectedId);
   const filteredAssets = useMemo(() => {
+    if (!open) return [];
     const query = preferences.search.trim().toLocaleLowerCase();
     const filtered = library.assets.filter(asset => !query || [asset.name, ...Object.values(asset.metadata), presetLabel(asset.metadata.preset)].join(' ').toLocaleLowerCase().includes(query));
     return sortAudioAssets(filtered, preferences.sort, { line, preset: presetId, prioritizeMatches: preferences.prioritize });
-  }, [library.assets, preferences.search, preferences.sort, preferences.prioritize, line, presetId]);
-  const activeQueue = library.queue.filter(item => queuePhase(item) === activePhase);
+  }, [open, library.assets, preferences.search, preferences.sort, preferences.prioritize, line, presetId]);
+  const activeQueue = useMemo(() => library.queue.filter(item => queuePhase(item) === activePhase), [library.queue, activePhase]);
   const enabledCount = activeQueue.filter(item => item.enabled).length;
   const previewContext = phaseContexts[activePhase];
   const contextSignature = useMemo(() => JSON.stringify(previewContext), [previewContext]);
   const supplement = library.aiSupplement?.[activePhase] ?? false;
-  const { queue: resolvedQueue, insertions, steps } = useMemo(() => buildQueueSteps(library, previewContext), [library, previewContext]);
+  const { queue: resolvedQueue, insertions, steps } = useMemo(() =>
+    open ? buildQueueSteps(library, previewContext) : { queue: [], insertions: [], steps: [] },
+    [open, library, previewContext]);
+  const rowStatus = useMemo(() => {
+    const statuses = new Map<string, string>();
+    for (const step of steps) {
+      if (step.type === 'skip') statuses.set(step.item.id, `跳过 · ${step.reason || '当前站点不适用'}`);
+      if (step.type === 'system') statuses.set(step.item.id, '以系统语音替代');
+    }
+    return statuses;
+  }, [steps]);
   const playableIds = useMemo(() => new Set(resolvedQueue.map(item => item.id)), [resolvedQueue]);
   const plannedWait = useMemo(() => {
     const anchors = new Set([...playableIds, ...insertions.map(insertionAnchor)]);
@@ -176,6 +320,7 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
     controllerRef.current?.abort();
     setPreview(null);
     setWarnings([]);
+    setStatus('');
   }, [activePhase, context.phase, context.station, context.stationEn, context.messageZh, context.messageEn,
     context.terminal, context.terminalEn, context.doorSide, previewContext.messageZh, previewContext.messageEn, voiceProfiles]);
 
@@ -214,12 +359,15 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
   useEffect(() => {
     if (!open) return;
     const previousOverflow = document.body.style.overflow;
+    const background = document.getElementById('root');
+    const previousInert = background?.inert;
+    if (background) background.inert = true;
     document.body.style.overflow = 'hidden';
     dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
     const keyboard = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); closeWorkbench(); }
       if (event.key !== 'Tab') return;
-      const elements = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([hidden]), select:not(:disabled), textarea:not(:disabled), audio[controls], summary, [tabindex="0"]') || [])].filter(element => element.getAttribute('tabindex') !== '-1' && element.getClientRects().length > 0);
+      const elements = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([hidden]), select:not(:disabled), textarea:not(:disabled), audio[controls], summary, [tabindex="0"]') || [])].filter(element => !element.matches(':disabled, [tabindex="-1"]') && element.getClientRects().length > 0);
       const first = elements[0], last = elements.at(-1);
       const edge = event.shiftKey ? first : last;
       if (document.activeElement === edge || !dialogRef.current?.contains(document.activeElement)) {
@@ -228,7 +376,12 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
       }
     };
     document.addEventListener('keydown', keyboard);
-    return () => { document.body.style.overflow = previousOverflow; document.removeEventListener('keydown', keyboard); launcherRef.current?.focus(); };
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', keyboard);
+      if (background) background.inert = !!previousInert;
+      launcherRef.current?.focus({ preventScroll: true });
+    };
   }, [open]);
 
   useEffect(() => {
@@ -240,8 +393,11 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
 
   useEffect(() => {
     if (!preview) return;
-    void audioRef.current?.play().catch(() => setStatus('音频已就绪，请使用播放器开始试听。'));
-    return () => URL.revokeObjectURL(preview.url);
+    let current = true;
+    void audioRef.current?.play().catch(() => {
+      if (current) setStatus('音频已就绪，请使用播放器开始试听。');
+    });
+    return () => { current = false; URL.revokeObjectURL(preview.url); };
   }, [preview]);
   useEffect(() => () => { controllerRef.current?.abort(); }, []);
   useEffect(() => { if (removal) undoRef.current?.focus(); }, [removal]);
@@ -252,10 +408,16 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
     setBatchExpanded(!window.matchMedia(compactWorkbench).matches);
     setOpen(true);
   }
-  function closeWorkbench() { controllerRef.current?.abort(); setPreview(null); setOpen(false); }
+  function closeWorkbench() {
+    controllerRef.current?.abort();
+    setPreview(null);
+    setDragging(false);
+    setStatus('');
+    setOpen(false);
+  }
   function showCompactView(view: typeof compactView) {
     setCompactView(view);
-    bodyRef.current?.scrollTo({ top: 0 });
+    if (view === compactView) document.getElementById(`${id}-${view}`)?.scrollTo({ top: 0 });
   }
   function navigatePhase(event: ReactKeyboardEvent<HTMLDivElement>) {
     const index = phases.indexOf(activePhase);
@@ -276,10 +438,38 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
     if (!selected) return;
     setLibrary(previous => ({ ...previous, assets: previous.assets.map(asset => asset.id === selected.id ? { ...asset, metadata } : asset) }));
   }
+  const selectAsset = useCallback((selectedId: string) => {
+    setPreferences(previous => ({ ...previous, selectedId }));
+  }, []);
+  const addAsset = useCallback((asset: AudioAsset) => {
+    const entry = { ...createAudioQueueItem(asset.id), phase: activePhase, fallbackLanguage: '' };
+    setLibrary(previous => ({ ...previous, queue: [...previous.queue, entry] }));
+    setStatus(`已加入${phaseLabel(activePhase)} · ${asset.name}`);
+    requestAnimationFrame(() => document.getElementById(`${id}-row-${entry.id}`)?.scrollIntoView({ block: 'nearest' }));
+  }, [activePhase, id]);
+  function locateRow(itemId: string) {
+    const row = document.getElementById(`${id}-row-${itemId}`);
+    row?.scrollIntoView({ block: 'nearest' });
+    row?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  }
+  function duplicateRow(item: AudioQueueItem, index: number) {
+    const copy = { ...item, id: crypto.randomUUID() };
+    setLibrary(previous => {
+      const queue = [...previous.queue];
+      queue.splice(queue.findIndex(entry => entry.id === item.id) + 1, 0, copy);
+      return { ...previous, queue };
+    });
+    setStatus(`已将第 ${index + 1} 项复制到第 ${index + 2} 项。`);
+    requestAnimationFrame(() => locateRow(copy.id));
+  }
   function updateQueue(id: string, patch: Partial<AudioQueueItem>) {
     setLibrary(previous => ({ ...previous, queue: previous.queue.map(item => item.id === id ? { ...item, ...patch } : item) }));
+    setStatus('编排已更改，重新应用后同步到动画。');
   }
   function moveQueue(index: number, direction: -1 | 1) {
+    const item = activeQueue[index];
+    setStatus(`第 ${index + 1} 项已移至第 ${index + 1 + direction} 项。`);
+    requestAnimationFrame(() => locateRow(item.id));
     setLibrary(previous => {
       const queue = [...previous.queue], indices = queue.flatMap((item, position) => queuePhase(item) === activePhase ? [position] : []), target = index + direction;
       if (target < 0 || target >= indices.length) return previous;
@@ -366,7 +556,11 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
   }
   function dropFiles(event: DragEvent) { event.preventDefault(); event.stopPropagation(); setDragging(false); enqueueImport([...event.dataTransfer.files]); }
-  function previewAsset(asset: AudioAsset) { setPreview({ url: URL.createObjectURL(asset.blob), name: asset.name }); setStatus('正在试听素材'); }
+  const previewAsset = useCallback((asset: AudioAsset) => {
+    setPreview({ url: URL.createObjectURL(asset.blob), name: asset.name });
+    setStatus('正在试听素材');
+    setError('');
+  }, []);
   async function listenToStep(step: QueueStep, mode: QueueAudition) {
     if (controllerRef.current || importLock.current) return;
     const controller = new AbortController(); controllerRef.current = controller;
@@ -436,47 +630,112 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
     }
   }
 
+  const batchActive = Object.values(preferences.batch).some(value => value.trim());
   return <>
     <section className="aw-launcher" aria-label="音频素材库入口">
-      <div className="aw-launcher-heading"><Music2 size={18} /><div><strong>音频素材与播报队列</strong><small>{library.assets.length} 个素材 · {library.queue.length} 项队列</small></div></div>
-      <button ref={launcherRef} type="button" className="aw-button aw-primary aw-open" aria-label="打开音频工作台" onClick={() => openWorkbench()}><FolderOpen size={16} />打开音频工作台</button>
+      <div className="aw-launcher-heading"><ListMusic size={21} /><div><strong>音频素材与播报队列</strong><small>{library.assets.length} 个素材 · {library.queue.length} 项队列</small></div></div>
+      <button ref={launcherRef} type="button" className="aw-button aw-primary aw-open" aria-label="打开音频工作台" aria-haspopup="dialog" aria-expanded={open} onClick={() => openWorkbench()}><FolderOpen size={16} />打开音频工作台</button>
       <div className={`aw-mini-drop ${dragging ? 'aw-dragging' : ''}`} onDragOver={dragFiles} onDragLeave={leaveFiles} onDrop={event => { openWorkbench('assets'); dropFiles(event); }}><Upload size={15} /><span>可将多个音频拖到这里</span></div>
       {feedbackError && !open && <p className="aw-error" role="alert">{feedbackError}</p>}
     </section>
     {open && createPortal(<div className="aw-backdrop">
       <section ref={dialogRef} className={`aw-dialog ${dragging ? 'aw-dialog-dragging' : ''}`} role="dialog" aria-modal="true" aria-labelledby="aw-title" onDragOver={dragFiles} onDragLeave={leaveFiles} onDrop={dropFiles}>
-        <header className="aw-header"><div className="aw-title-wrap"><span className="aw-title-icon"><Headphones size={23} /></span><div><h2 id="aw-title">音频素材与播报队列</h2><p>可将音频拖入窗口任意位置</p></div></div><button type="button" className="aw-icon-button" aria-label="关闭音频工作台" onClick={closeWorkbench}><X size={22} /></button></header>
-        <div className="aw-context"><span>当前场景 <strong>{line} 号线 · {presetLabel(presetId)} · {context.station || '未填写站名'} · {context.phase === 'arriving' ? '到站' : '预备播报'}</strong></span><span className={saveStatus === '保存失败' ? 'aw-error-text' : ''} role="status">{saveStatus}</span></div>
+        <header className="aw-header">
+          <div className="aw-title-wrap">
+            <span className="aw-title-icon"><AudioLines size={24} aria-hidden="true"/></span>
+            <h2 id="aw-title">音频素材与播报队列</h2>
+          </div>
+          <div className="aw-context">
+            <span><MapPin size={14} aria-hidden="true"/>当前场景</span>
+            <strong title={context.station}>
+              <span>{line} 号线 · {presetLabel(presetId)} · </span>{context.station || '未填写站名'} · {context.phase === 'arriving' ? '到站' : '预备播报'}
+            </strong>
+          </div>
+          <span className={`aw-save ${storageError ? 'aw-error-text' : ''}`} role="status">
+            {saveStatus === '已保存到此浏览器' && <Check size={14} aria-hidden="true"/>}{saveStatus}
+          </span>
+          <button type="button" className="aw-icon-button" aria-label="关闭音频工作台" title="关闭 (Esc)" onClick={closeWorkbench}><X size={21} /></button>
+        </header>
         {feedbackError && <div className="aw-error" role="alert">{feedbackError}{saveStatus === '读取失败' && <button type="button" className="aw-text-button" onClick={() => setLoadAttempt(value => value + 1)}>重新读取</button>}{saveStatus === '保存失败' && <button type="button" className="aw-text-button" onClick={() => setLibrary(previous => ({ ...previous }))}>重试保存</button>}</div>}
         <div className="aw-view-switch" role="group" aria-label="音频工作台视图">
           <button ref={assetsViewRef} type="button" aria-label="素材库" aria-pressed={compactView === 'assets'} aria-controls={`${id}-assets`} onClick={() => showCompactView('assets')}>素材库 <span>{library.assets.length}</span></button>
           <button type="button" aria-label="播报队列" aria-pressed={compactView === 'queue'} aria-controls={`${id}-queue`} onClick={() => showCompactView('queue')}>播报队列 <span>{library.queue.length}</span></button>
         </div>
-        <div ref={bodyRef} className="aw-body"><fieldset className="aw-controls" disabled={busy || importing || !loaded} data-view={compactView}>
+        <div className="aw-body"><fieldset className="aw-controls" disabled={busy || importing || !loaded} data-view={compactView}>
           <legend className="aw-sr-only">素材管理与队列编排</legend>
           <div className="aw-columns">
           <div id={`${id}-assets`} className="aw-asset-panel">
-          <div className="aw-import-panel">
-            <div data-testid="audio-import-dropzone" className={`aw-import-drop ${dragging ? 'aw-dragging' : ''}`}>
-              <Upload size={22} /><strong>{importing ? '正在导入…' : '导入多个音频文件'}</strong><span>WAV / MP3 等 · 单个最大 100&nbsp;MB</span><button type="button" className="aw-button" onClick={() => inputRef.current?.click()}><Plus size={14} />选择文件</button>
-              <input ref={inputRef} type="file" accept={audioAccept} multiple hidden aria-label="批量导入音频文件" onChange={event => { enqueueImport([...event.target.files || []]); event.target.value = ''; }} />
-            </div>
-            <details className="aw-batch" open={batchExpanded} onToggle={event => setBatchExpanded(event.currentTarget.open)}>
-              <summary>导入时批量填写信息 <span>留空时从文件名识别</span></summary>
-              <MetadataFields prefix="批量" value={preferences.batch} onChange={batch => patchPreferences({ batch })} />
-            </details>
-          </div>
-            <section className="aw-assets" aria-label="素材库">
-              <div className="aw-section-heading"><h3>素材库 <span>{library.assets.length}</span></h3><span className="aw-hint">原始音频保存在此浏览器</span><span className="aw-add-target">添加到{phaseLabel(activePhase)}</span></div>
-              <label className="aw-search"><span className="aw-sr-only">搜索音频素材</span><input aria-label="搜索音频素材" type="search" placeholder="搜索文件名、车型、语言或备注…" value={preferences.search} onChange={event => patchPreferences({ search: event.target.value })} /></label>
-              <div className="aw-list-tools"><select aria-label="素材排序" value={preferences.sort} onChange={event => patchPreferences({ sort: event.target.value as AudioAssetSort })}>{sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><label className="aw-checkbox"><input type="checkbox" aria-label="优先当前线路和车型" checked={preferences.prioritize} onChange={event => patchPreferences({ prioritize: event.target.checked })} />优先当前线路 / 车型</label></div>
-              <div className="aw-asset-list">
-                {filteredAssets.length ? filteredAssets.map(asset => <div data-testid="audio-asset-row" key={asset.id} className={`aw-asset-row ${asset.id === selected?.id ? 'aw-selected' : ''}`}>
-                  <button type="button" className="aw-asset-select" aria-label={`编辑素材 ${asset.name}`} aria-pressed={asset.id === selected?.id} onClick={() => patchPreferences({ selectedId: asset.id })}><span className="aw-file-icon"><Music2 size={17} /></span><span><strong>{asset.name}</strong><small>{[asset.metadata.line && `${asset.metadata.line} 号线`, asset.metadata.preset, asset.metadata.language, asset.metadata.recordedAt].filter(Boolean).join(' · ') || '待填写素材信息'}</small><small>导入 {dateLabel(asset.importedAt)} · {sizeLabel(asset.blob.size)}</small></span></button>
-                  <button type="button" className="aw-icon-button aw-add" aria-label={`加入队列 ${asset.name}`} title={`加入${phaseLabel(activePhase)}，可重复添加`} onClick={() => { setLibrary(previous => ({ ...previous, queue: [...previous.queue, { ...createAudioQueueItem(asset.id), phase: activePhase, fallbackLanguage: '' }] })); setStatus(`已加入${phaseLabel(activePhase)}`); }}><Plus size={18} /><span>加入队列</span></button>
-                </div>) : <div className="aw-empty"><Music2 size={27} /><strong>{preferences.search ? '没有找到匹配素材' : '从第一段实录开始'}</strong><p>{preferences.search ? '试试其他文件名或备注关键词。' : '拖入音频后，可填写车型、语言与备注。'}</p></div>}
+            <div className="aw-import-panel">
+              <div data-testid="audio-import-dropzone" className={`aw-import-drop ${dragging ? 'aw-dragging' : ''}`}>
+                <Upload size={21} aria-hidden="true"/>
+                <div>
+                  <strong>{importing ? '正在导入…' : '批量导入音频'}</strong>
+                  <span>可拖放到窗口任意位置，单个文件最大 100 MB</span>
+                </div>
+                <button type="button" className="aw-button" onClick={() => inputRef.current?.click()}><Plus size={15} />选择文件</button>
+                <input ref={inputRef} type="file" accept={audioAccept} multiple hidden aria-label="批量导入音频文件"
+                  onChange={event => { enqueueImport([...event.target.files || []]); event.target.value = ''; }} />
               </div>
-               {selected && <div className="aw-detail"><div className="aw-detail-heading"><div><h4 title={selected.name}>{selected.name}</h4><p>修改时间 {dateLabel(selected.lastModified)}</p></div><button type="button" className="aw-button aw-small" aria-label={`试听素材 ${selected.name}`} onClick={() => previewAsset(selected)}><Play size={13} />试听</button></div><MetadataFields prefix="素材" value={selected.metadata} onChange={updateAssetMetadata} /><div className="aw-detail-actions"><button type="button" className="aw-text-button" onClick={() => updateAssetMetadata(inferAudioMetadata(selected.name))}>重新从文件名识别</button><button type="button" className="aw-text-button aw-danger" onClick={deleteSelectedAsset}><Trash2 size={13} />删除所选素材</button></div><p className="aw-detail-note">删除素材会一并移除队列中引用它的项目。</p></div>}
+              <details className="aw-batch" open={batchExpanded} onToggle={event => setBatchExpanded(event.currentTarget.open)}>
+                <summary>批量填写信息 <span>{batchActive ? '后续导入将沿用以下设置' : '留空时从文件名识别'}</span></summary>
+                <MetadataFields prefix="批量" value={preferences.batch} onChange={batch => patchPreferences({ batch })} />
+                <div className="aw-detail-actions">
+                  <button type="button" className="aw-text-button"
+                    onClick={() => patchPreferences({ batch: { ...preferences.batch, line, preset: presetId } })}>
+                    <MapPin size={14} />填入当前线路和车型
+                  </button>
+                  <button type="button" className="aw-text-button" disabled={!batchActive}
+                    onClick={() => patchPreferences({ batch: emptyMetadata() })}>清除批量设置</button>
+                </div>
+              </details>
+            </div>
+            <section className="aw-assets" aria-label="素材库">
+              <div className="aw-section-heading">
+                <h3><FolderOpen size={17}/>素材库 <span>{preferences.search.trim() && `${filteredAssets.length} / `}{library.assets.length}</span></h3>
+                <label className="aw-add-target">添加到
+                  <select aria-label="加入队列的目标阶段" value={activePhase}
+                    onChange={event => setActivePhase(event.target.value as AudioQueueContext['phase'])}>
+                    {phases.map(phase => <option key={phase} value={phase}>{phaseLabel(phase)}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="aw-search">
+                <Search size={16} aria-hidden="true"/>
+                <input aria-label="搜索音频素材" type="search" placeholder="搜索文件名、车型、语言或备注…" value={preferences.search}
+                  onChange={event => patchPreferences({ search: event.target.value })} />
+              </label>
+              <div className="aw-list-tools">
+                <select aria-label="素材排序" value={preferences.sort}
+                  onChange={event => patchPreferences({ sort: event.target.value as AudioAssetSort })}>
+                  {sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <label className="aw-checkbox"><input type="checkbox" aria-label="优先当前线路和车型"
+                  checked={preferences.prioritize} onChange={event => patchPreferences({ prioritize: event.target.checked })} />优先当前线路 / 车型</label>
+              </div>
+              <div className="aw-asset-list">
+                {filteredAssets.length ? filteredAssets.map(asset =>
+                  <AssetRow key={asset.id} asset={asset} phase={activePhase} selected={asset.id === selected?.id}
+                    select={selectAsset} listen={previewAsset} add={addAsset}/>)
+                  : <div className="aw-empty">
+                    <Music2 size={26} />
+                    <strong>{preferences.search ? '没有找到匹配素材' : '从第一段实录开始'}</strong>
+                    {preferences.search
+                      ? <button type="button" className="aw-text-button" onClick={() => patchPreferences({ search: '' })}>清除搜索条件</button>
+                      : <p>选择 WAV、MP3 等文件，试听后即可加入队列。</p>}
+                  </div>}
+              </div>
+              {selected && <div className="aw-detail">
+                <div className="aw-detail-heading">
+                  <div><h4 title={selected.name}>{selected.name}</h4><p>修改时间 {dateLabel(selected.lastModified)}</p></div>
+                  <button type="button" className="aw-button" aria-label={`试听素材 ${selected.name}`} onClick={() => previewAsset(selected)}><Play size={13} />试听</button>
+                </div>
+                <MetadataFields prefix="素材" value={selected.metadata} onChange={updateAssetMetadata}/>
+                <div className="aw-detail-actions">
+                  <button type="button" className="aw-text-button" onClick={() => updateAssetMetadata(inferAudioMetadata(selected.name))}>重新从文件名识别</button>
+                  <button type="button" className="aw-text-button aw-danger" onClick={deleteSelectedAsset}><Trash2 size={13} />删除所选素材</button>
+                </div>
+                <p className="aw-detail-note">删除素材会一并移除队列中引用它的项目。</p>
+              </div>}
             </section>
           </div>
              <section id={`${id}-queue`} className="aw-queue" aria-label="播报队列">
@@ -487,14 +746,26 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
                </div>
                <div id={phasePanelId} role="tabpanel" aria-labelledby={`${id}-tab-${activePhase}`}>
                <div className="aw-section-heading aw-queue-heading">
-                 <h3>{phaseLabel(activePhase)} <span>{activeQueue.length}</span></h3>
+                 {activeQueue.length > 1
+                   ? <select aria-label="定位队列片段" className="aw-locate" value="" onChange={event => locateRow(event.target.value)}>
+                     <option value="" disabled>定位片段（共 {activeQueue.length} 项）</option>
+                     {activeQueue.map((item, i) => <option key={item.id} value={item.id}>
+                       {i + 1}. {item.note || assetsById.get(item.assetId)?.name || '素材已丢失'}
+                     </option>)}
+                   </select>
+                   : <h3><ListMusic size={17}/>播报顺序</h3>}
                  <label className="aw-checkbox aw-supplement-toggle"><input type="checkbox" checked={supplement}
                    onChange={event => {
                      const checked = event.currentTarget.checked;
+                     setStatus('编排已更改，重新应用后同步到动画。');
                      setLibrary(previous => ({ ...previous, aiSupplement: { ...previous.aiSupplement, [activePhase]: checked } }));
                    }} />用 AI 补读</label>
                  <button type="button" className="aw-text-button aw-danger" disabled={!activeQueue.length} onClick={() => removeQueueItems(item => queuePhase(item) === activePhase, `${phaseLabel(activePhase)}已清空。`)}>清空队列</button>
                </div>
+               {activeQueue.length > 0 && <div className="aw-queue-summary">
+                 <span>{enabledCount} 项启用 · {activeQueue.length - enabledCount} 项停用 · 原队列 {resolvedPreviewCount} 项参与播放{supplement && ` · AI 补读 ${insertions.length} 段`}</span>
+                 <span title="若替代录音的 AI 补读未能生成，对应等待也会跳过。">计划等待 {plannedWait.toFixed(1)} 秒</span>
+               </div>}
                {supplement && <div className="aw-supplement-info">
                  {IS_PAGES_BUILD && <p>AI 补读需要本地版和已选音色。网页可保存设置，播放时只使用可用实录。</p>}
                  <p aria-live="polite">{insertions.length
@@ -510,50 +781,25 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
                <QueuePlanPanel steps={steps} context={previewContext} profiles={voiceProfiles} candidate={candidate} failures={stepFailures}
                  onListen={(step, mode) => void listenToStep(step, mode)} onChoose={chooseTake}/>
                <div className="aw-queue-list">
-                {activeQueue.length ? activeQueue.map((item, index) => {
-                  const asset = assetsById.get(item.assetId);
-                  const cue = getQueueSpeechCue(item, asset);
-                  const needsLanguage = item.announcementRole && item.announcementRole !== 'none' && !cue;
-                  const skipReason = supplement && item.enabled && !playableIds.has(item.id)
-                    && (!item.station?.trim() || item.station.trim() === previewContext.station.trim())
-                    ? cue?.role === 'terminal-marker' && !previewContext.isTerminal ? '当前场景不是终点，跳过此录音。'
-                      : (cue?.role === 'transfer-prefix' || cue?.role === 'transfer-complete') && !previewContext.transfer?.full.chinese
-                        ? '当前场景没有换乘提示，跳过此录音。' : '' : '';
-                  let fallbackLanguage = item.fallbackLanguage || 'zh-CN';
-                  if (asset) {
-                    try { fallbackLanguage = getAudioFallbackLanguage(item, asset); }
-                    catch { /* 旧存档中的非法语言回退到默认，避免整块工作台白屏 */ }
-                  }
-                  return <div data-testid="audio-queue-row" key={item.id} className={`aw-queue-row ${!item.enabled ? 'aw-skipped' : ''}`}>
-                     <div className="aw-queue-title"><label className="aw-checkbox"><input type="checkbox" aria-label={`启用第 ${index + 1} 项`} checked={item.enabled} onChange={event => updateQueue(item.id, { enabled: event.target.checked })} /><span className="aw-queue-number">{String(index + 1).padStart(2, '0')}</span></label><strong title={asset?.name}>{asset?.name || '素材已丢失'}</strong><button type="button" className="aw-icon-button" aria-label={`移除第 ${index + 1} 项`} onClick={() => removeQueueItems(entry => entry.id === item.id, `已移除第 ${index + 1} 项。`)}><X size={15} /></button></div>
-                    <div className="aw-queue-controls"><label>等待 <input aria-label={`第 ${index + 1} 项等待秒数`} type="number" min={0} max={600} step={.1} value={item.delayBefore} onChange={event => updateQueue(item.id, { delayBefore: Math.max(0, Math.min(600, Number(event.target.value) || 0)) })} /> 秒</label><label>音量 <input aria-label={`第 ${index + 1} 项音量百分比`} type="number" min={0} max={200} step={5} value={Math.round(item.volume * 100)} onChange={event => updateQueue(item.id, { volume: Math.max(0, Math.min(200, Number(event.target.value) || 0)) / 100 })} /> %</label><div className="aw-reorder"><button type="button" className="aw-icon-button" disabled={index === 0} aria-label={`上移第 ${index + 1} 项`} onClick={() => moveQueue(index, -1)}><ArrowUp size={14} /></button><button type="button" className="aw-icon-button" disabled={index === activeQueue.length - 1} aria-label={`下移第 ${index + 1} 项`} onClick={() => moveQueue(index, 1)}><ArrowDown size={14} /></button></div></div>
-                    <div className="aw-clip-cue">
-                      <label>备注<input aria-label={`第 ${index + 1} 项备注`} placeholder={asset?.metadata.note || (activePhase === 'arriving' ? '例如「到了」' : '例如「下一站」')}
-                        value={item.note ?? ''} onChange={event => updateQueue(item.id, { note: event.target.value })} /></label>
-                      {supplement ? <>
-                        <label>用途<select aria-label={`第 ${index + 1} 项片段用途`} value={item.announcementRole ?? ''}
-                          onChange={event => updateQueue(item.id, { announcementRole: (event.target.value || undefined) as AudioQueueItem['announcementRole'] })}>
-                          <option value="">{!item.announcementRole && cue ? `自动 · ${roleLabels[cue.role]}` : '自动识别'}</option>
-                          {Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
-                        </select></label>
-                        <label>语言<select aria-label={`第 ${index + 1} 项补读语言`} value={item.announcementLanguage ?? ''}
-                          onChange={event => updateQueue(item.id, { announcementLanguage: (event.target.value || undefined) as AudioQueueItem['announcementLanguage'] })}>
-                          <option value="">{needsLanguage ? '请选择语言' : !item.announcementLanguage && cue ? `自动 · ${languageLabels[cue.language]}` : '自动'}</option>
-                          {Object.entries(languageLabels).map(([language, label]) => <option key={language} value={language}>{label}</option>)}
-                        </select></label>
-                      </> : cue && <span>{roleLabels[cue.role]} · {languageLabels[cue.language]}</span>}
-                    </div>
-                    {skipReason && <small className="aw-format-note">{skipReason}</small>}
-                    <div className="aw-queue-rules">
-                       <div className="aw-rule-station"><label className="aw-checkbox"><input type="checkbox" aria-label={`第 ${index + 1} 项终点标签`} checked={item.terminalTag ?? false} onChange={event => updateQueue(item.id, { terminalTag: event.target.checked })} />终点标签（仅作备注）</label><label>适用站点<input aria-label={`第 ${index + 1} 项站点`} list={stationListId} placeholder="留空适用于所有站点" value={item.station ?? ''} onChange={event => updateQueue(item.id, { station: event.target.value })} /></label></div>
-                      <label className="aw-mismatch">站点不匹配时<select aria-label={`第 ${index + 1} 项站点不匹配时`} value={item.mismatch ?? 'skip'} onChange={event => updateQueue(item.id, { mismatch: event.target.value as 'skip' | 'speak' })}><option value="skip">跳过此项（含等待）</option><option value="speak" disabled={IS_PAGES_BUILD}>{IS_PAGES_BUILD ? '系统语音替代实录（本地版）' : '系统语音替代实录'}</option></select></label>
-                      {item.mismatch === 'speak' && <div className="aw-speech-fields"><label>替代文本<input aria-label={`第 ${index + 1} 项语音替代文本`} placeholder="{station}" value={item.fallbackText ?? ''} onChange={event => updateQueue(item.id, { fallbackText: event.target.value })} /></label><label>语言<select aria-label={`第 ${index + 1} 项语音替代语言`} value={fallbackLanguage} onChange={event => updateQueue(item.id, { fallbackLanguage: event.target.value })}><option value="zh-CN">中文</option><option value="en-US">英文</option>{!['zh-CN', 'en-US'].includes(fallbackLanguage) && <option value={fallbackLanguage}>{fallbackLanguage}</option>}</select></label><p>{'留空读当前站名。变量：{station} 中文站名 · {stationEn} 英文站名 · {messageZh} 中文播报 · {messageEn} 英文播报。仍保留此项等待和音量。'}</p></div>}
-                    </div>
-                  </div>;
-                 }) : <div className="aw-empty"><Headphones size={30} /><strong>此队列还没有音频</strong><p>在素材库中添加音频，同一素材可重复加入。</p><button type="button" className="aw-button aw-back-to-assets" onClick={() => { showCompactView('assets'); assetsViewRef.current?.focus(); }}>前往素材库</button></div>}
+                {activeQueue.length ? activeQueue.map((item, index) =>
+                  <QueueRow key={item.id} rowId={`${id}-row-${item.id}`} item={item} asset={assetsById.get(item.assetId)}
+                    supplement={supplement} stationListId={stationListId} status={rowStatus.get(item.id)}
+                    index={index} total={activeQueue.length} update={patch => updateQueue(item.id, patch)}
+                    move={direction => moveQueue(index, direction)} duplicate={() => duplicateRow(item, index)}
+                    remove={() => removeQueueItems(entry => entry.id === item.id, `已移除第 ${index + 1} 项。`)}/>)
+                  : <div className="aw-empty">
+                    <Headphones size={30} /><strong>此队列还没有音频</strong>
+                    <p>在素材库中添加音频，同一素材可重复加入。</p>
+                    <button type="button" className="aw-button aw-back-to-assets"
+                      onClick={() => { showCompactView('assets'); assetsViewRef.current?.focus(); }}>前往素材库</button>
+                  </div>}
               </div>
-               <div className="aw-queue-summary"><span>{enabledCount} 项启用 · {activeQueue.length - enabledCount} 项停用 · 原队列 {resolvedPreviewCount} 项参与播放{supplement && ` · AI 补读 ${insertions.length} 段`}</span><span title="按当前编排计算。若替代录音的 AI 补读未能生成，对应等待也会跳过。">计划等待 {plannedWait.toFixed(1)} 秒</span></div>
-               <p className="aw-format-note">等待加在片段开头。取消勾选可跳过片段。终点标签仅作标记。站点按中文站名匹配，忽略两端空格。{IS_PAGES_BUILD && '网页会跳过站点不匹配的录音，系统语音替代需要本地版。'}试听和下载使用当前标签页。应用保存两组队列，并随动画阶段和站点自动选择。编排更改后需重新应用。单声道 WAV 最长 10 分钟。</p>
+               <details className="aw-format-note">
+                 <summary>编排与导出说明</summary>
+                 <p>等待加在片段开头，取消勾选会跳过该片段。站点按中文站名匹配，忽略两端空格。终点标签仅作标记。
+                   {IS_PAGES_BUILD && '网页会跳过站点不匹配的录音，系统语音替代需要本地版。'}</p>
+                 <p>试听和下载只使用当前阶段，单声道 WAV 最长 10 分钟。应用后，动画按阶段和站点切换队列。更改编排后需再次应用。</p>
+               </details>
                </div>
              </section>
           </div>
@@ -565,11 +811,11 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
         <footer className="aw-footer">
           {voiceProgress ? <AiGenerationStatus progress={voiceProgress} onCancel={() => controllerRef.current?.abort()} /> : <>
           <div className="aw-feedback">
-            {busy && <div className="aw-progress"><span style={{ width: `${progress * 100}%` }} /></div>}
-            <span role="status">{busy ? <><LoaderCircle size={14} className="aw-spin" />正在合成 {Math.round(progress * 100)}%</> : status || (!removal && '素材与队列自动保存，可随时关闭后继续。')}</span>
+            {busy && <div className="aw-progress" role="progressbar" aria-label="队列合成进度" aria-valuenow={Math.round(progress * 100)}><span style={{ width: `${progress * 100}%` }} /></div>}
+            <span role="status">{busy ? <><LoaderCircle size={14} className="aw-spin" />正在合成 {Math.round(progress * 100)}%</> : status || (!removal && (canPreview ? '试听和下载使用当前阶段，应用时保存两组队列。' : '当前阶段没有可试听的片段。'))}</span>
             {waitingFiles > 0 && <span role="status">{waitingFiles} 个音频等待导入</span>}
             {removal && <div className="aw-undo"><span role="status">{removal.message}</span><button ref={undoRef} type="button" className="aw-text-button" disabled={busy || importing} onClick={undoRemoval}>撤销</button></div>}
-            {preview && <div className="aw-player"><span title={preview.name}>{preview.name}</span><audio ref={audioRef} controls src={preview.url} aria-label={`音频试听 ${preview.name}`} onError={() => setError('音频无法播放，请检查文件格式，或尝试重新导入 WAV / MP3。')} /><button type="button" className="aw-icon-button" aria-label="停止试听" onClick={() => setPreview(null)}><X size={14} /></button></div>}
+            {preview && <div className="aw-player"><span title={preview.name}>{preview.name}</span><audio ref={audioRef} controls src={preview.url} aria-label={`音频试听 ${preview.name}`} onError={() => setError('音频无法播放，请检查文件格式，或尝试重新导入 WAV / MP3。')} /><button type="button" className="aw-icon-button" aria-label="停止试听" onClick={() => {setPreview(null); setStatus('已停止试听。');}}><X size={14} /></button></div>}
           </div>
           <div className="aw-footer-actions">{busy ? <button ref={cancelCompileRef} type="button" className="aw-button" onClick={() => controllerRef.current?.abort()}>取消合成</button> : <>
             <button type="button" className="aw-button" disabled={!canPreview} onClick={() => void compile('preview')}><Play size={14} />试听队列</button>
