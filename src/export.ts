@@ -1,6 +1,6 @@
 /** 按场景绘制并录制画面，在浏览器混入音源后提交后端转码。 */
 import type { ScreenScope, StudioState } from './model';
-import { getScreenSize, renderScreen, type RenderMedia } from './renderer';
+import { getScreenSize, overdoorFrameTime, renderScreen, type RenderMedia } from './renderer';
 import { createVideoSource } from './video';
 import { IS_PAGES_BUILD } from './deployment';
 import { getTimelineDuration, getTimelinePosition, getTimelineScene, type TimelineSegment } from './timeline';
@@ -71,9 +71,18 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
   let gain: GainNode | undefined;
   let videoSource: Awaited<ReturnType<typeof createVideoSource>> | undefined;
   const media: RenderMedia & { video?: HTMLVideoElement } = { singlePass: adaptive };
-  function drawScreen(target: HTMLCanvasElement, elapsed: number) {
+  let lastMap: { segment?: TimelineSegment; time: number } | undefined;
+  function drawScreen(target: HTMLCanvasElement, elapsed: number, reuseMap = false) {
     const frame = timeline && getTimelinePosition(timeline, elapsed);
-    renderScreen(target, frame ? getTimelineScene(snapshot, frame.segment) : snapshot, frame ? frame.time : elapsed, scope, media);
+    const scene = frame ? getTimelineScene(snapshot, frame.segment) : snapshot;
+    const seconds = frame?.time ?? elapsed;
+    // CanvasSource samples every frame, even when the same printed map is still on the canvas.
+    if (reuseMap && scope === 'overdoor') {
+      const time = overdoorFrameTime(scene, seconds);
+      if (lastMap && lastMap.segment === frame?.segment && lastMap.time === time) return;
+      lastMap = { segment:frame?.segment, time };
+    }
+    renderScreen(target, scene, seconds, scope, media);
   }
   let mediaDisposed = false;
 
@@ -93,6 +102,34 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
     canvas?.remove();
   };
 
+  async function finishExport(recording: Blob, duration: number) {
+    await disposeMedia();
+    checkCancelled(signal);
+    if (IS_PAGES_BUILD) {
+      onProgress(1, 'WebM 导出完成');
+      return recording;
+    }
+    onProgress(0.8, '正在上传并转换 MP4，请稍候…');
+    let converted: Response;
+    try {
+      const query = settings ? '?' + new URLSearchParams({
+        fps: String(fps), bitrate: String(bitrate), duration: duration.toFixed(6),
+      }) : '';
+      converted = await fetch('/api/export' + query, {
+        method: 'POST', headers: { 'Content-Type': recording.type || 'video/webm' }, body: recording, signal,
+      });
+    } catch (error) {
+      checkCancelled(signal);
+      throw new Error('无法连接 MP4 转码服务，请确认本地服务正在运行并重试。', { cause: error });
+    }
+    if (!converted.ok) throw await responseError(converted);
+    const result = await converted.blob();
+    checkCancelled(signal);
+    if (!result.size || !result.type.startsWith('video/mp4')) throw new Error('导出服务没有返回有效的 MP4，请重新尝试。');
+    onProgress(1, 'MP4 导出完成');
+    return result;
+  }
+
   try {
     if (!IS_PAGES_BUILD) {
       onProgress(0, '正在检查本地 FFmpeg…');
@@ -107,7 +144,6 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
       if (!capability.ffmpeg) throw new Error('未找到 FFmpeg。请安装 FFmpeg，或设置 FFMPEG_PATH 后重新启动工作台。');
       checkCancelled(signal);
     }
-    if (typeof MediaRecorder === 'undefined') throw new Error('此浏览器不支持视频录制，请使用新版 Chrome 或 Edge。');
     if (document.hidden) throw new Error('请保持工作台页面在前台后开始导出。');
 
     if (scope === 'all' || scope === 'tv') {
@@ -124,29 +160,59 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
     canvas.setAttribute('aria-hidden', 'true');
     Object.assign(canvas.style, { position: 'fixed', left: '-100000px', top: '0', pointerEvents: 'none' });
     document.body.appendChild(canvas);
-    if (typeof canvas.captureStream !== 'function') throw new Error('此浏览器不支持 Canvas 录制，请使用新版 Chrome 或 Edge。');
-    drawScreen(canvas, 0);
-    stream = canvas.captureStream(fps);
+    const byFrame = !media.video && scope !== 'all' && scope !== 'tv'
+      && typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined'
+      && (!includeAudio || typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined');
+    let decoded: AudioBuffer | undefined;
 
     if (includeAudio && audioFile) {
       onProgress(0.03, '正在读取导入音频…');
       if (audioFile.size > (timeline ? 120 : 100) * 1024 * 1024) throw new Error('音轨文件过大，请缩短导出时长后再试。');
       if (typeof AudioContext === 'undefined') throw new Error('此浏览器不支持音频混入，请使用新版 Chrome 或 Edge。');
-      audioContext = new AudioContext();
-      let decoded: AudioBuffer;
+      audioContext = new AudioContext(byFrame ? { sampleRate: 48000 } : undefined);
       try { decoded = await abortable(audioContext.decodeAudioData(await abortable(audioFile.arrayBuffer(), signal)), signal); }
       catch (error) {
         checkCancelled(signal);
         throw new Error('无法解码导入音频，请尝试 MP3、WAV 或 OGG 文件。', { cause: error });
       }
       checkCancelled(signal);
+      audioSeconds = decoded.duration;
+    }
+
+    const duration = timelineDuration ?? estimateExportDuration(snapshot, scope, settings, audioSeconds);
+    if (duration > EXPORT_LIMITS.adaptiveDuration.max)
+      throw new Error('自适应时长超过 20 分钟，请提高滚动速度或选择自定义时长。');
+    const durationLabel = Number(duration.toFixed(2));
+    const volume = timeline ? 1 : Math.max(0, Math.min(1, Number.isFinite(snapshot.volume) ? snapshot.volume : 1));
+    const loop = !timeline && !adaptive && (loopAudio ?? snapshot.loop);
+    const videoBitsPerSecond = bitrate === undefined
+      ? Math.min(12_000_000, Math.max(2_500_000, width * height * 5))
+      : Math.max(4_000_000, bitrate);
+
+    // Pure screens can be encoded offline. TV video still needs a real-time media clock.
+    if (byFrame) {
+      onProgress(.04, '正在准备逐帧导出…');
+      const { encodeScreenFrames } = await import('./frame-export');
+      checkCancelled(signal);
+      const frames = await encodeScreenFrames({
+        canvas, draw: (target, time) => drawScreen(target, time, true), duration, fps, bitrate: videoBitsPerSecond,
+        audio: decoded, volume, loop, maxBytes: maximumRecordingBytes, onProgress, signal,
+      });
+      if (frames) return await finishExport(frames, duration);
+      checkCancelled(signal);
+    }
+
+    if (typeof MediaRecorder === 'undefined') throw new Error('此浏览器不支持视频录制，请使用新版 Chrome 或 Edge。');
+    if (typeof canvas.captureStream !== 'function') throw new Error('此浏览器不支持 Canvas 录制，请使用新版 Chrome 或 Edge。');
+    drawScreen(canvas, 0);
+    stream = canvas.captureStream(fps);
+    if (decoded && audioContext) {
       audioDestination = audioContext.createMediaStreamDestination();
       gain = audioContext.createGain();
-      gain.gain.value = timeline ? 1 : Math.max(0, Math.min(1, Number.isFinite(snapshot.volume) ? snapshot.volume : 1));
+      gain.gain.value = volume;
       audioSource = audioContext.createBufferSource();
       audioSource.buffer = decoded;
-      audioSeconds = decoded.duration;
-      audioSource.loop = !timeline && !adaptive && (loopAudio ?? snapshot.loop);
+      audioSource.loop = loop;
       audioSource.connect(gain);
       gain.connect(audioDestination);
       for (const track of audioDestination.stream.getAudioTracks()) stream.addTrack(track);
@@ -154,10 +220,6 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
       checkCancelled(signal);
     }
 
-    const duration = timelineDuration ?? estimateExportDuration(snapshot, scope, settings, audioSeconds);
-    if (duration > EXPORT_LIMITS.adaptiveDuration.max)
-      throw new Error('自适应时长超过 20 分钟，请提高滚动速度或选择自定义时长。');
-    const durationLabel = Number(duration.toFixed(2));
     const candidates = includeAudio
       ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
       : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
@@ -165,9 +227,7 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
     if (!mimeType) throw new Error('此浏览器无法录制 WebM 视频，请使用新版 Chrome 或 Edge。');
     recorder = new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: bitrate === undefined
-        ? Math.min(12_000_000, Math.max(2_500_000, width * height * 5))
-        : Math.max(4_000_000, bitrate),
+      videoBitsPerSecond,
       audioBitsPerSecond: 128_000,
     });
     const activeRecorder = recorder;
@@ -279,31 +339,7 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
       } catch { fail(new Error('无法开始视频录制，请使用新版 Chrome 或 Edge。')); }
     });
 
-    await disposeMedia();
-    checkCancelled(signal);
-    if (IS_PAGES_BUILD) {
-      onProgress(1, 'WebM 导出完成');
-      return recording;
-    }
-    onProgress(0.8, '正在上传并转换 MP4，请稍候…');
-    let converted: Response;
-    try {
-      const query = settings ? '?' + new URLSearchParams({
-        fps: String(fps), bitrate: String(bitrate), duration: duration.toFixed(6),
-      }) : '';
-      converted = await fetch('/api/export' + query, {
-        method: 'POST', headers: { 'Content-Type': recording.type || 'video/webm' }, body: recording, signal,
-      });
-    } catch (error) {
-      checkCancelled(signal);
-      throw new Error('无法连接 MP4 转码服务，请确认本地服务正在运行并重试。', { cause: error });
-    }
-    if (!converted.ok) throw await responseError(converted);
-    const result = await converted.blob();
-    checkCancelled(signal);
-    if (!result.size || !result.type.startsWith('video/mp4')) throw new Error('导出服务没有返回有效的 MP4，请重新尝试。');
-    onProgress(1, 'MP4 导出完成');
-    return result;
+    return await finishExport(recording, duration);
   } finally {
     await disposeMedia();
   }

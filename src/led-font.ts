@@ -37,9 +37,23 @@ export function sevenRowEnglish(message: string) {
   return {
     width: Math.max(0, characters.length * 7 - 2),
     draw(ctx: CanvasRenderingContext2D, x: number, y: number, scaleX = 1, scaleY = 1) {
-      characters.forEach((character, index) => GLYPHS[character].forEach((bits, row) => {
-        for (let col = 0; col < 5; col++) if (bits & 1 << 4 - col) ctx.fillRect(x + (index * 7 + col) * scaleX, y + row * scaleY, scaleX, scaleY);
-      }));
+      const left = Math.round(x), top = Math.round(y);
+      const lastRow = Math.max(0, Math.round(7 * scaleY) - 1);
+      // Map lit cells onto the available rows, keeping the cap and base strokes.
+      // A fractional fillRect can drop a whole stroke below the LED ink threshold.
+      const first = Math.max(0, Math.floor(-left / (7 * scaleX)));
+      const end = Math.min(characters.length, Math.ceil((ctx.canvas.width - left) / (7 * scaleX)));
+      for (let i = first; i < end; i++) {
+        GLYPHS[characters[i]].forEach((bits, row) => {
+          const target = top + Math.round(row * lastRow / 6);
+          for (let col = 0; col < 5; col++) {
+            if (!(bits & (1 << (4 - col)))) continue;
+            const start = Math.round((i * 7 + col) * scaleX);
+            const right = Math.round((i * 7 + col + 1) * scaleX);
+            ctx.fillRect(left + start, target, Math.max(1, right - start), 1);
+          }
+        });
+      }
     },
   };
 }

@@ -1,6 +1,7 @@
 /** 启动本地 HTTP 服务，提供开发或生产页面、健康检查和 FFmpeg 视频转码。 */
 import express from 'express';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, open, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -298,10 +299,15 @@ export async function createApp({
 export async function startServer({ port = Number(process.env.PORT || 5173), production = process.argv.includes('--production') } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT 必须是 0 至 65535 之间的整数。');
   const app = await createApp({ production });
-  const server = await new Promise((resolveServer, rejectServer) => {
-    const listener = app.listen(port, '127.0.0.1', () => resolveServer(listener));
-    listener.once('error', rejectServer);
-  });
+  let server;
+  try {
+    server = app.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+  } catch (error) {
+    // Vite watchers and the speech services can outlive a failed HTTP bind.
+    await app.locals.dispose();
+    throw error;
+  }
   server.requestTimeout = processingTimeout;
   server.headersTimeout = 15000;
   const address = server.address();
@@ -324,5 +330,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
-  }).catch((error) => { console.error(`无法启动 PIS Studio：${error.message}`); process.exitCode = 1; });
+  }).catch((error) => {
+    const reason = error.code === 'EADDRINUSE' ? `端口 ${error.port} 已被占用。请检查已运行的实例或更改 PORT。` : error.message;
+    console.error(`无法启动 PIS Studio：${reason}`);
+    process.exitCode = 1;
+  });
 }

@@ -276,7 +276,7 @@ describe('browser export lifecycle', () => {
     expect(context.close).toHaveBeenCalledOnce();
   });
 
-  it('closes the audio context promptly when cancelled during decoding', async () => {
+  it('cancels decoding before creating a capture stream and closes the audio context', async () => {
     let context: any;
     vi.stubGlobal('AudioContext', class {
       state = 'running';
@@ -294,7 +294,9 @@ describe('browser export lifecycle', () => {
     controller.abort();
     await rejected;
     expect(context.close).toHaveBeenCalledOnce();
-    expect(track.stop).toHaveBeenCalledOnce();
+    expect(canvas.captureStream).not.toHaveBeenCalled();
+    expect(canvas.remove).toHaveBeenCalledOnce();
+    expect(disposeVideo).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

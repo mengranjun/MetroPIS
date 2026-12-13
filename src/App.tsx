@@ -16,7 +16,7 @@ import { PlaybackBar } from './PlaybackBar';
 import { Screen } from './Screen';
 import { useStudioAction } from './useStudioAction';
 import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration } from './export-settings';
-import { advancePlayback, playbackPosition } from './playback';
+import { advancePlayback, playbackPosition, createPreviewClock } from './playback';
 import { createVideoSource } from './video';
 import type { AudioWorkbenchHandle } from './AudioWorkbench';
 import { Field, Toggle } from './FormFields';
@@ -432,7 +432,8 @@ export default function App() {
   }, [notice]);
   useEffect(() => {
     if (!playing) return;
-    let raf = 0; let previous = performance.now(); let lastDraw = 0;
+    let raf = 0; let previous = performance.now();
+    const shouldDraw = createPreviewClock();
     let previousAudioTime: number | undefined;
     const tick = (now: number) => {
       let delta = (now - previous) / 1000;
@@ -472,7 +473,7 @@ export default function App() {
         alignPreviewAudio(audio, timeRef.current, playbackVolume > 0);
         previousAudioTime = undefined;
       }
-      if (now - lastDraw > 32) { setTime(timeRef.current); lastDraw = now; }
+      if (shouldDraw(now)) setTime(timeRef.current);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf);
@@ -1265,7 +1266,9 @@ export default function App() {
             : useClone && state.sound ? '导出时生成 AI 音轨。自适应时长按完整音轨计算。' : state.sound&&appliedQueue
             ? `${phaseQueueName} · ${activeAudioFile?`包含音频：${activeAudioFile.name}`:queueAudio.status==='empty'?'无可用片段，静音导出':'导出前会准备当前站音源'}`
             : state.sound && activeAudioFile ? `包含音频：${activeAudioFile.name}` : '静音导出'}
-          <br/>实时录制期间请保持页面在前台。
+          <br/>{scope === 'all' || scope === 'tv'
+            ? '含电视视频，实时录制期间请保持页面在前台。'
+            : '优先逐帧生成。若浏览器改用实时录制，请保持页面在前台。'}
         </p>
         {exportDuration > EXPORT_LIMITS.adaptiveDuration.max && <p className="error-note" role="alert">自适应时长超过 20 分钟。请提高滚动速度或选择自定义时长。</p>}
         {IS_PAGES_BUILD ? <p className="export-note">网页直接下载 WebM。需要 MP4 时可使用本地版。</p>

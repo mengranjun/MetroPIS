@@ -85,20 +85,20 @@ test('空格键遵循输入焦点，放大与多屏预览共享播放进度', as
 
 test('静态线路图避免逐帧绘制，闪灯在半秒边界保持同步', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: /06C03/ }).click();
   const canvas = page.locator('.canvas-overdoor');
   const lampOn = () =>
     canvas.evaluate((c: HTMLCanvasElement) => {
-      const row = c.getContext('2d')!.getImageData(0, 107, c.width, 1).data;
-      // Chromium can round a blended colour differently after the first canvas readback.
-      for (let i = 0; i < row.length; i += 4) {
-        if (row[i] === 255 && Math.abs(row[i + 1] - 63) <= 1 && Math.abs(row[i + 2] - 38) <= 1) return true;
+      // Sample the Century Avenue lens. Its white highlight and the magenta track are not red light.
+      const lens = c.getContext('2d')!.getImageData(593, 112, 14, 8).data;
+      let red = 0;
+      for (let i = 0; i < lens.length; i += 4) {
+        if (lens[i] > 220 && lens[i + 1] > 45 && lens[i + 1] < 105 && lens[i + 2] < 85) red++;
       }
-      return false;
+      return red >= 10;
     });
-  await expect.poll(lampOn).toBe(true);
   await canvas.evaluate((c: HTMLCanvasElement) => {
     const context = c.getContext('2d')!;
+    c.dataset.draws = '0';
     const clear = context.clearRect.bind(context);
     context.clearRect = (...args) => {
       c.dataset.draws = String(Number(c.dataset.draws ?? 0) + 1);
@@ -106,6 +106,12 @@ test('静态线路图避免逐帧绘制，闪灯在半秒边界保持同步', as
     };
   });
   const slider = page.getByRole('slider', { name: '播放进度' });
+  await slider.fill('0.5');
+  await slider.fill('1');
+  await expect(canvas).toHaveAttribute('data-draws', '0');
+  await page.getByRole('button', { name: /06C03/ }).click();
+  await expect.poll(lampOn).toBe(true);
+  await canvas.evaluate(c => { c.dataset.draws = '0'; });
   await slider.fill('0.1');
   await slider.fill('0.3');
   await slider.fill('0.5');

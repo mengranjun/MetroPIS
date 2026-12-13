@@ -29,3 +29,30 @@ export const DISPLAY_PROFILES: Record<string, DisplayProfile> = {
   '18A02': { ledProfile: 'modern-single', backToBackDisplay: 'unverified', description: '模拟样式为黑玻璃后的红色单行衬线点阵。' },
   '06C04': { ledProfile: 'modern-dual', backToBackDisplay: 'present', defaultArrowPosition: 'left', description: '实拍照片中，黑玻璃后为红色双行点阵，左侧有地铁标志和绿色水平箭头。车内另有背靠背双行屏。' },
 };
+
+// Shared reconstructions only. A cabinet is selected by the display donor, never by
+// a user's color override or the line currently being announced.
+export type GangwayPanel = 'inset' | 'black' | 'glass';
+const insetPanels = new Set(['01A01', '01A03', '01A04', '01A05', '02A01', '02A02', '02A03', '02A04', '03A01', '11A02']);
+const blackPanels = new Set(['01A02', '04A01', '07A01', '07A02', '08C02', '08C03', '08C04', '09A01', '11A01', '11A03', '12A01', '13A02']);
+
+export function sharedGangwayPanel(preset: TrainPreset): GangwayPanel | undefined {
+  if (preset.gangwayDisplay === 'none' || preset.ledProfile) return undefined;
+  if (insetPanels.has(preset.id)) return 'inset';
+  return blackPanels.has(preset.id) ? 'black' : 'glass';
+}
+
+export function hasHorizontalArrow(preset: TrainPreset) {
+  return preset.ledProfile ? preset.ledProfile !== 'classic'
+    : preset.id === '11A01' || sharedGangwayPanel(preset) === 'glass';
+}
+
+export function overdoorProfile(preset: TrainPreset) {
+  if (['02A03', '02A04', '10A01', '13A01'].includes(preset.id)) return 'continuous';
+  if (['04A01', '04A02', '08C04'].includes(preset.id)) return 'folded';
+  if (preset.id === '01A06') return 'five';
+  if (preset.line === '16') return 'three';
+  if (preset.id === '03A02') return 'two-row';
+  if (preset.id === '10A02') return 'angled';
+  return preset.style;
+}

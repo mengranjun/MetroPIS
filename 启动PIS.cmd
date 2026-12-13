@@ -8,12 +8,16 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist node_modules (
+rem An older checkout may have node_modules but lack a new runtime dependency.
+if exist node_modules (
+  node -e "const fs = require('node:fs'); for (const name of Object.keys(require('./package.json').dependencies)) if (!fs.existsSync('node_modules/' + name + '/package.json')) process.exit(1)"
+  if errorlevel 1 call npm.cmd install --no-save --registry=https://registry.npmjs.org
+) else (
   call npm.cmd ci --registry=https://registry.npmjs.org
-  if errorlevel 1 (
-    pause
-    exit /b 1
-  )
+)
+if errorlevel 1 (
+  pause
+  exit /b 1
 )
 powershell.exe -NoProfile -WindowStyle Hidden -Command "try { $taskHealth=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:5173/api/health' -TimeoutSec 1; if($taskHealth.StatusCode -eq 200){Start-Process 'http://127.0.0.1:5173'; exit 0} } catch {}; exit 1" >nul 2>nul
 if not errorlevel 1 exit /b 0

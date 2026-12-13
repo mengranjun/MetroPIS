@@ -210,7 +210,7 @@ test('every paper, continuous and LCD overdoor profile renders raw manual and un
       texts = [];
       const route = getRouteStations({ ...DEFAULT_STATE, presetId });
       renderScreen(canvas, { ...DEFAULT_STATE, presetId, neighborMode: 'auto', nextStation: route[Math.floor(route.length / 2)].zh }, 0, 'overdoor');
-      if (!texts.includes(route[0].zh[0]) || !texts.includes(route.at(-1)!.zh[0]) || !texts.some(t => t.includes('线路示意图'))) normalPaper.push(presetId);
+      if (!texts.includes(route[0].zh) || !texts.includes(route.at(-1)!.zh) || !texts.some(t => t.includes('线路示意图'))) normalPaper.push(presetId);
     }
     return { errors, normalPaper, count: PRESETS.length };
   });

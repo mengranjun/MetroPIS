@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef } from 'react';
-import { getScreenSize, renderScreen } from './renderer';
+import { getScreenSize, overdoorFrameTime, renderScreen } from './renderer';
 import type { ScreenScope, StudioState } from './model';
 import { useLedPreviewState } from './LedColorInput';
 import { useStudioAction } from './useStudioAction';
@@ -24,9 +24,7 @@ export const Screen = memo(function Screen({ state, time, scope, video, drawEnab
   const ref = useRef<HTMLCanvasElement>(null);
   const size = getScreenSize(scope, state);
   const frameState = useLedPreviewState(state, scope);
-  // The only time-dependent elements on the overdoor maps are 500 ms station lights.
-  // Scroll displays, TV and composite previews retain the full playback clock.
-  const frameTime = scope === 'overdoor' ? Math.floor(time * 2) / 2 : time;
+  const frameTime = scope === 'overdoor' ? overdoorFrameTime(frameState, time) : time;
   const source = scope === 'all' || scope === 'tv' ? video : null;
   const draw = useStudioAction(() => {
     if (!drawEnabled || !ref.current) return;

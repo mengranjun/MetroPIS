@@ -61,7 +61,8 @@ export function buildLegacyLedSequence(
       if (exitNotice) stages.push({kind: 'exit', text: exitNotice});
     }
   }
-  if (language !== 'zh' && state.legacyEnglish !== false && message.english.trim()) {
+  // An explicit English-only selection takes priority over the bilingual sequence's last stage.
+  if ((language === 'en' || language !== 'zh' && state.legacyEnglish !== false) && message.english.trim()) {
     stages.push({kind: 'english', text: message.english});
   }
   return stages;

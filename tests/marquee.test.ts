@@ -56,8 +56,9 @@ describe('measured multilingual marquee', () => {
 
   it('handles a stopped or invalid clock without invalid coordinates', () => {
     const layout = layoutMarquee([300], 600);
-    expect(marqueePlacements(layout, 50, 0)).toEqual([{ index: 0, x: 0, width: 300 }]);
-    expect(marqueePlacements(layout, Number.NaN, 80)).toEqual([{ index: 0, x: 0, width: 300 }]);
+    const first = [{ index: 0, x: 0, width: 300, start: 0, travel: 0 }];
+    expect(marqueePlacements(layout, 50, 0)).toEqual(first);
+    expect(marqueePlacements(layout, Number.NaN, 80)).toEqual(first);
     expect(marqueePlacements(layoutMarquee([], 600), 10, 90)).toEqual([]);
   });
 

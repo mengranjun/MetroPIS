@@ -50,10 +50,14 @@ export function marqueeDuration(layout: MarqueeLayout, speed: number, startMode:
   return last ? (last.start + last.width + marqueeEntry(layout, speed, startMode)) / speed : 0;
 }
 
+// Keep the shared displacement separate from the language-specific offset. Reconstructing
+// it from x minus start can round the two rows to different lamps at a half-column.
+type Placement = MarqueeLayout['segments'][number] & { travel: number; x: number };
+
 /** Visible segments in one pass, or in copies of the naturally repeating cycle. */
 export function marqueePlacements(
   layout: MarqueeLayout, time: number, speed: number, startMode: ScrollStart = 'text', singlePass = false,
-): { index: number; x: number; width: number }[] {
+): Placement[] {
   if (!layout.period || !layout.viewportWidth) return [];
   const seconds = Number.isFinite(time) ? Math.max(0, time) : 0;
   const pixelsPerSecond = Number.isFinite(speed) ? Math.max(0, speed) : 0;
@@ -67,14 +71,30 @@ export function marqueePlacements(
   }
   const traveled = seconds * pixelsPerSecond;
   const offset = (singlePass ? traveled : traveled % period) - entry;
-  const visible: { index: number; x: number; width: number }[] = [];
+  const visible: Placement[] = [];
   for (const segment of layout.segments) {
     const start = segment.start - offset;
     const firstCycle = Math.max(singlePass ? 0 : -Infinity, Math.floor((-start - segment.width) / period) + 1);
     const lastCycle = Math.min(singlePass ? 0 : Infinity, Math.ceil((layout.viewportWidth - start) / period) - 1);
     for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
-      visible.push({ index: segment.index, x: start + cycle * period, width: segment.width });
+      const travel = offset - cycle * period;
+      visible.push({ ...segment, travel, x: segment.start - travel });
     }
   }
   return visible;
+}
+
+export interface MarqueeFrame {
+  singlePass?: boolean;
+  measureMarquee?: (seconds: number) => void;
+}
+
+export function visibleMarqueeSegments(
+  layout: MarqueeLayout, time: number, speed: number, startMode?: ScrollStart, options?: MarqueeFrame,
+) {
+  if (options?.measureMarquee) {
+    options.measureMarquee(marqueeDuration(layout, speed, startMode));
+    return [];
+  }
+  return marqueePlacements(layout, time, speed, startMode, options?.singlePass);
 }

@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { getBackToBackStyle, getDisplayPreset, isLegacyLine6 } from './data';
+import { sharedGangwayPanel } from './display-profiles';
 import { BACK_SCREEN_STYLES, type ScreenScope, type StudioState, type TrainPreset } from './model';
 import { Screen } from './Screen';
 
@@ -25,7 +26,8 @@ function ledLabel(display: TrainPreset) {
     case 'large-dual':
       return '24 行点阵 · 琥珀色双行';
     default:
-      return isLegacyLine6(display.id) ? '黄色点阵 · 绿箭头' : '圆点阵 LED';
+      if (isLegacyLine6(display.id)) return '黄色点阵 · 绿箭头';
+      return { inset: '嵌入式 LED', black: '黑框点阵 LED', glass: '黑玻璃 LED' }[sharedGangwayPanel(display) ?? 'black'];
   }
 }
 

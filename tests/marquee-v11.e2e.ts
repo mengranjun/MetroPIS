@@ -195,9 +195,11 @@ test('09A03 and 09A04 preserve the English terminal anchor after the shared blan
     expect(frames[0]).toEqual({});
     expect(frames[1]).toEqual({});
     expect(Object.keys(frames[2])).toEqual(['chinese']);
-    expect(frames[3].english - frames[3].chinese).toBeCloseTo(anchor);
-    expect(frames[3].english - frames[4].english).toBeCloseTo(cellsPerTenth);
-    expect(frames[3].chinese - frames[4].chinese).toBeCloseTo(cellsPerTenth);
+    expect(frames[3].english - frames[3].chinese).toBe(Math.round(anchor));
+    expect(frames[4].english - frames[4].chinese).toBe(Math.round(anchor));
+    const traveled = frames[3].english - frames[4].english;
+    expect(Number.isInteger(traveled)).toBe(true);
+    expect(Math.abs(traveled - cellsPerTenth)).toBeLessThan(1);
     expect(frames[5]).toEqual({});
     expect(frames[6].chinese).toBeCloseTo(frames[3].chinese);
     expect(frames[6].english).toBeCloseTo(frames[3].english);

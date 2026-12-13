@@ -53,9 +53,13 @@
 | [`display-profiles.ts`](src/display-profiles.ts) | 记录各车型的 LED 行数、实拍特征、开门箭头位置及屏幕形式。 |
 | [`exit-transfers.ts`](src/exit-transfers.ts) | 定义五个出站换乘站的线路组合以及方向例外。 |
 | [`export.ts`](src/export.ts) | 按选定时长和帧率录制画面并混入音源，提供网页 WebM 和本地 MP4 导出。 |
+| [`frame-export.ts`](src/frame-export.ts) | 使用 WebCodecs 按帧号输出纯画布的 WebM，按样本位置混入音频。 |
+| [`gangway-panel.ts`](src/gangway-panel.ts) | 绘制共享的嵌入式、黑框和黑玻璃端屏。 |
 | [`led-font.ts`](src/led-font.ts) | 提供 09A02 使用的七行英文字模及点阵绘制方法。 |
+| [`led-matrix.ts`](src/led-matrix.ts) | 维护固定的灯点阵列、文字蒙版和未点亮的底板。 |
 | [`lcd-text.ts`](src/lcd-text.ts) | 测量并换行 LCD 长站名及双语停留提示。 |
 | [`led-sequence.ts`](src/led-sequence.ts) | 生成老老八模式的停留与分段滚动时序。 |
+| [`led-text.ts`](src/led-text.ts) | 测量并绘制各行文字，按整列移动字形。 |
 | [`led-thin.ts`](src/led-thin.ts) | 拟合、测量及绘制 06C02／06C03 的中文细字点阵。 |
 | [`led-thin-glyphs.ts`](src/led-thin-glyphs.ts) | 供中文细字模式使用的报站和站名点阵字模。 |
 | [`main.tsx`](src/main.tsx) | 导入全局样式并将 React 应用挂载到网页。 |
@@ -66,6 +70,8 @@
 | [`playback.ts`](src/playback.ts) | 计算播放进度、连续循环以及非循环模式的停止位置。 |
 | [`playback.test.ts`](src/playback.test.ts) | 验证循环播放不重置动画时钟以及非循环按时停止。 |
 | [`renderer.ts`](src/renderer.ts) | 绘制门上线路图、贯通道 LED、背靠背屏、车门旁电视和整组画面。 |
+| [`route-diagram.ts`](src/route-diagram.ts) | 按运营站序绘制纸质、单点闪灯、单排或双排 LCD 线路图。 |
+| [`screen-drawing.ts`](src/screen-drawing.ts) | 为各类屏幕提供边框、灯点、文字和图标的绘制函数。 |
 | [`route-data.ts`](src/route-data.ts) | 维护运营站序、支线走向及站点换乘关系。 |
 | [`route-data.test.ts`](src/route-data.test.ts) | 验证全线站表、支线连通性、环线及延伸改名。 |
 | [`service16.ts`](src/service16.ts) | 定义 16 号线普通车、大站车与直达车的停站和专属报站。 |
@@ -92,7 +98,7 @@
 | --- | --- |
 | [`09a02-matrix.e2e.ts`](tests/09a02-matrix.e2e.ts) | 验证 09A02 双行点阵尺寸、字形、箭头和到站滚动。 |
 | [`10a02-led.e2e.ts`](tests/10a02-led.e2e.ts) | 验证 10A02 两块实拍走字屏的版式、滚动和样式保存。 |
-| [`adaptive-export.e2e.ts`](tests/adaptive-export.e2e.ts) | 检查实际 MP4 的自适应时长、编码设置、报站音频和黑玻璃屏底边。 |
+| [`adaptive-export.e2e.ts`](tests/adaptive-export.e2e.ts) | 检查 MP4 灯位、主线程卡顿、取消、分镜复用、时长、报站音频和黑玻璃屏底边。 |
 | [`alignment-v8.e2e.ts`](tests/alignment-v8.e2e.ts) | 检查 09A02 中英起点对齐与 09A03／09A04 的英文偏移。 |
 | [`all-model-corrections.e2e.ts`](tests/all-model-corrections.e2e.ts) | 验证全车型的输入保存、箭头留位、共享电视导出及早期硬件配置。 |
 | [`announcements-v6.test.ts`](tests/announcements-v6.test.ts) | 校验终点站分阶段报站、换乘文案、英文标点和旧项目字段。 |
@@ -124,6 +130,7 @@
 | [`lcd-text.e2e.ts`](tests/lcd-text.e2e.ts) | 验证电视长站名换行和 LCD 停留提示的文字边界。 |
 | [`led-geometry-v11.e2e.ts`](tests/led-geometry-v11.e2e.ts) | 测量自定义 LED 柜体、灯距、方向箭头和预留区域。 |
 | [`led-modes.e2e.ts`](tests/led-modes.e2e.ts) | 验证新背靠背样式、分段播报和滚动停留提示。 |
+| [`led-motion.e2e.ts`](tests/led-motion.e2e.ts) | 逐灯比较中英文位移，检查缩放笔画和完整文案。 |
 | [`led-sequence.test.ts`](tests/led-sequence.test.ts) | 验证分段播报文案、语言筛选和滚动时序。 |
 | [`led-text-color.e2e.ts`](tests/led-text-color.e2e.ts) | 验证两块 LED 的字色设置、复原、保存与真实视频导出。 |
 | [`led-thin.e2e.ts`](tests/led-thin.e2e.ts) | 验证 06C02／06C03 细字的笔画尺寸及滚动稳定性。 |
@@ -140,6 +147,7 @@
 | [`photo-corrections.e2e.ts`](tests/photo-corrections.e2e.ts) | 对照 06C02／06C03 的 LED 和电视显示，检查播放和导出。 |
 | [`render-v6.e2e.ts`](tests/render-v6.e2e.ts) | 验证各车型的双语动画、箭头模式、琥珀色玻璃和字形清晰度。 |
 | [`renderer-profiles.e2e.ts`](tests/renderer-profiles.e2e.ts) | 验证环线、折叠线路图、邻站卡和连续灯带等车型版式。 |
+| [`shared-screens.e2e.ts`](tests/shared-screens.e2e.ts) | 验证共享端屏、交错站名、单点灯、双排折返和支线选择。 |
 | [`ring-tv-corrections.e2e.ts`](tests/ring-tv-corrections.e2e.ts) | 验证各车型的下一站标题和 4 号线电视双卡片。 |
 | [`speech-server-v10.test.ts`](tests/speech-server-v10.test.ts) | 验证本机语音接口及 Windows 语音合成行为。 |
 | [`scene-modes.e2e.ts`](tests/scene-modes.e2e.ts) | 检查终点联动、模板编辑器和新增模式的配置。 |
@@ -158,6 +166,7 @@
 | --- | --- |
 | [`09a02-matrix-measurement.md`](docs/09a02-matrix-measurement.md) | 根据实拍估算 09A02 的点阵尺寸、字高及测量限制。 |
 | [`10a02-led-measurement.md`](docs/10a02-led-measurement.md) | 记录 10A02 两块实拍走字屏的外框比例和点阵估算。 |
+| [`shared-screens.md`](docs/shared-screens.md) | 说明共享端屏和线路图的实车参考、适用车型及逐帧检查方法。 |
 | [`audio-workbench-v9.md`](docs/audio-workbench-v9.md) | 描述音频素材工作台及按报站阶段应用的队列。 |
 | [`nickname-verification-2026-11-14.md`](docs/nickname-verification-2026-11-14.md) | 核对各车型民间称呼及其来源。 |
 | [`pis-audit-lines-1-9.md`](docs/pis-audit-lines-1-9.md) | 记录 1—9 号线各车型的屏幕实拍与待核项目。 |
@@ -193,6 +202,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | [`licenses/ark-pixel-ofl.txt`](public/licenses/ark-pixel-ofl.txt) | 随构建分发的细字点阵字模授权全文。 |
+| [`licenses/mediabunny-mpl-2.0.txt`](public/licenses/mediabunny-mpl-2.0.txt) | 随构建分发的 Mediabunny 许可全文。 |
 | [`media/README.md`](public/media/README.md) | 说明电视默认视频的内容和来源。 |
 | [`media/pis-placeholder.mp4`](public/media/pis-placeholder.mp4) | 车门旁电视未导入素材时的内置循环视频。 |
 | [`metro.svg`](public/metro.svg) | 工作台标志和浏览器标签图标。 |
@@ -214,11 +224,13 @@
 这里留存过往截图、视频、诊断脚本和测试报告。正式功能的实现位于 `src/` 与 `server/`。
 
 <details>
-<summary>展开样例与诊断文件（72 项）</summary>
+<summary>展开样例与诊断文件（74 项）</summary>
 
 | 文件 | 用途 |
 | --- | --- |
 | [`06c02-continuous-grid.png`](output/06c02-continuous-grid.png) | 06C02 连续 LED 灯阵样例。 |
+| [`06c02-led-motion.mp4`](output/06c02-led-motion.mp4) | 同一 06C02 场景修改前后的逐灯对照，包含四字放大和每帧变化计数。 |
+| [`shared-screens.png`](output/shared-screens.png) | 三种连接处端屏和五种门窗上方线路图预览。 |
 | [`09a02-arrow-corrected.png`](output/09a02-arrow-corrected.png) | 09A02 修正后的箭头样例。 |
 | [`09a02-arrow-off.png`](output/09a02-arrow-off.png) | 09A02 箭头熄灭时的灯阵样例。 |
 | [`09a02-arrow-on.png`](output/09a02-arrow-on.png) | 09A02 箭头点亮时的灯阵样例。 |

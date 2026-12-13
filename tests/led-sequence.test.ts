@@ -42,6 +42,8 @@ describe('老老八 LED 报站', () => {
     expect(sequence[3].kind).toBe('exit');
     expect(sequence[3].text).toContain('一票换乘1号线');
     expect(buildLegacyLedSequence({...scene, gangwayLanguage:'en'}, message, 'gangway')).toEqual([{kind:'english', text:english}]);
+    expect(buildLegacyLedSequence({...scene, gangwayLanguage:'en', legacyEnglish:false}, message, 'gangway'))
+      .toEqual([{kind:'english', text:english}]);
     expect(buildLegacyLedSequence({...scene, gangwayLanguage:'zh'}, message, 'gangway')).toEqual(sequence.slice(0, -1));
     expect(buildLegacyLedSequence({...scene, gangwayLanguage:'zh'}, message, 'backToBack')).toEqual(sequence);
     expect(buildLegacyLedSequence({...scene, legacyEnglish:false}, message, 'backToBack')).toEqual(sequence.slice(0, -1));

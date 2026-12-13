@@ -43,6 +43,13 @@ function ModelNotes({ preset }: { preset: TrainPreset }) {
     <section>
       <h3>模拟范围</h3>
       <p>屏幕结构参考公开资料。06C02 和 06C03 的黄色细点阵、绿色向下箭头，以及电视左侧视频、右侧白底站名的布局，均根据两张车厢实拍校正。右侧站名完整显示，省略拍摄时屏幕刷新造成的缺字。</p>
+      <p>共享模板参考实车照片，按车型选用浅色嵌入式、黑框或黑玻璃端屏。门窗上方按设备显示双语纸图、闪灯图或 LCD。03A02 采用两排线路，10A02 采用斜排站名。借用屏幕样式时，站名、线路色和行车方向跟随运营线路。</p>
+      <div className="ref-links">
+        <SourceLink href="https://sghexport.shobserver.com/html/baijiahao/2023/06/28/1061528.html">上海交通 · 三类线路图</SourceLink>
+        <SourceLink href="https://commons.wikimedia.org/wiki/File:LED_Screen_inside_the_new_trains_of_Shmetro_Line_8.jpg">8 号线端屏</SourceLink>
+        <SourceLink href="https://commons.wikimedia.org/wiki/File:LCD_Route_Map_of_02A05-02115_train,_SHM.jpg">02A05 窗上屏</SourceLink>
+        <SourceLink href="https://commons.wikimedia.org/wiki/File:LCD_screen_inside_Shanghai_Metro_10A02-10054.jpg">10A02 窗上屏</SourceLink>
+      </div>
       <p>其他车型沿用同一电视模板。实车设备和画面时序可能因车型、批次或改造而异。部分车型采用通用示意，目录也包含历史车型，无法据此判断列车是否在役。</p>
       <p>逐车型核验记录见项目文件 <code>docs/pis-audit-lines-1-9.md</code> 和 <code>docs/pis-audit-lines-10-18.md</code>。</p>
     </section>
@@ -140,7 +147,11 @@ function StudioGuide() {
         ? '实录可随视频导出，系统语音仅供试听。队列中的系统替代语音需要本地版。'
         : '实录、队列中的系统替代语音和连续报站的系统语音可随视频导出。单场景的独立系统语音仅供试听。'}</p></li>
     <li><h3>导出视频</h3>
-      <p>选择整组屏幕或单个屏幕，导出 {IS_PAGES_BUILD ? 'WebM' : 'MP4'}。录制完成前请让浏览器保持在前台。</p></li>
+      <p>选择整组屏幕或单个屏幕，导出 {IS_PAGES_BUILD ? 'WebM' : 'MP4'}。连接处、背靠背屏和门窗上方单屏优先逐帧生成。含电视视频或浏览器不支持时使用实时录制，请保持页面在前台。</p>
+      <div className="ref-links">
+        <SourceLink href="https://www.npmjs.com/package/mediabunny/v/1.66.7">逐帧导出组件 Mediabunny 1.66.7</SourceLink>
+        <SourceLink href={import.meta.env.BASE_URL + 'licenses/mediabunny-mpl-2.0.txt'}>MPL 2.0</SourceLink>
+      </div></li>
     <li><h3>保存项目和素材</h3>
       <p>浏览器自动保存场景参数，屏幕宽度需要手动保存。JSON 文件只记录设置和素材引用。</p>
       <p>换电脑时选择「保存项目包」。完整项目包（.pisp）可带走使用中的音频、视频、播报队列和已采用的站名录音。</p></li>

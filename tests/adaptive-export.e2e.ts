@@ -165,3 +165,102 @@ test('较短的导入音源在自适应导出中仅播放一次，即使编辑�
   expect(audioPeak(path, .1)).toBeGreaterThan(1_000);
   expect(audioPeak(path, 1.1)).toBeLessThan(100);
 });
+
+test('LED export follows the requested frame clock through a main-thread stall', async ({ page }) => {
+  await page.goto('/');
+  const download = page.waitForEvent('download');
+  const stalled = await page.evaluate(async () => {
+    const { DEFAULT_STATE, selectPreset } = await import('/src/data.ts');
+    const { exportVideo } = await import('/src/export.ts');
+    const state = { ...selectPreset(DEFAULT_STATE, '08C02'), speed:120, duration:3, sound:false,
+      arrowPosition:'right' as const, customMessage:'上海地铁。下一站：人民广场。可换乘1号线、2号线。' };
+    let stalled = false;
+    const blob = await exportVideo({
+      state, scope:'gangway', settings:{durationMode:'custom',fps:60,bitrateMbps:16},
+      onProgress(value) {
+        if (stalled || value < .10 || value > .7) return;
+        stalled = true;
+        const until = performance.now() + 300;
+        while (performance.now() < until) { /* simulate a slow redraw or garbage collection */ }
+      },
+    });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'clock.mp4';
+    link.click();
+    return stalled;
+  });
+  const path = (await (await download).path())!;
+  expect(stalled).toBe(true);
+  // 6 px per lamp at 120 px/s means one column every three frames. The sampled
+  // rectangle excludes both arrow slots and the entering/leaving edge glyphs.
+  const frames = execFileSync(ffmpeg, ['-nostdin', '-v', 'error', '-i', path, '-an',
+    '-vf', 'crop=1080:96:134:40', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'],
+    { windowsHide:true, maxBuffer:24*1024*1024 });
+  const size = 1080*96;
+  expect(frames.length).toBe(180*size);
+  const lit = (frame: number, x: number, y: number) => frames[frame*size + (4 + y*6)*1080 + 3 + x*6] > 110;
+  let ink = 0, errors = 0;
+  for (let frame=0; frame<180; frame++) {
+    const shift = Math.round(frame/3);
+    for (let y=0; y<16; y++) for (let x=2; x<105; x++) {
+      if (frame === 0 && lit(frame, x, y)) ink++;
+      if (lit(frame, x, y) !== lit(0, x + shift, y)) errors++;
+    }
+  }
+  expect(ink).toBeGreaterThan(200);
+  expect(errors).toBe(0);
+});
+
+test('cancelling frame export removes its canvas, skips the upload and permits another export', async ({ page }) => {
+  await page.goto('/');
+  let uploads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/export') uploads++; });
+  const result = await page.evaluate(async () => {
+    const { DEFAULT_STATE } = await import('/src/data.ts');
+    const { exportVideo } = await import('/src/export.ts');
+    const controller = new AbortController();
+    const active = () => document.querySelectorAll('body > canvas[aria-hidden="true"]').length;
+    const options = {state:{ ...DEFAULT_STATE, duration:3, sound:false }, scope:'backToBack' as const,
+      settings:{durationMode:'custom' as const, fps:24, bitrateMbps:8}};
+    let reason = '';
+    try {
+      await exportVideo({ ...options, signal: controller.signal, onProgress(value) {
+        if (value >= .1) controller.abort();
+      }});
+    } catch (error) { reason = (error as Error).name; }
+    const remaining = active();
+    const blob = await exportVideo({ ...options, onProgress() {} });
+    return { remaining, reason, type:blob.type, finished:active() };
+  });
+  expect(result).toEqual({remaining:0, reason:'AbortError', type:'video/mp4', finished:0});
+  expect(uploads).toBe(1);
+});
+
+test('a static paper diagram is drawn once per scene and a flashing map updates every half second', async ({ page }) => {
+  await page.goto('/');
+  const counts = await page.evaluate(async () => {
+    const { DEFAULT_STATE } = await import('/src/data.ts');
+    const { exportVideo } = await import('/src/export.ts');
+    const original = CanvasRenderingContext2D.prototype.clearRect;
+    let draws = 0;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+      if (this.canvas.parentElement === document.body && this.canvas.height === 260) draws++;
+      original.apply(this, args);
+    };
+    const timeline = ['世纪大道','源深体育中心'].map((station, i) => ({
+      station, stationEn: 'Station ' + i, id:String(i), duration:1.1, phase:'next' as const,
+    }));
+    const counts: number[] = [];
+    try {
+      for (const presetId of ['06C02','06C03']) {
+        draws = 0;
+        await exportVideo({ state:{...DEFAULT_STATE,presetId}, timeline, scope:'overdoor',
+          settings:{durationMode:'custom',fps:30,bitrateMbps:8}, onProgress() {} });
+        counts.push(draws);
+      }
+    } finally { CanvasRenderingContext2D.prototype.clearRect = original; }
+    return counts;
+  });
+  expect(counts).toEqual([2,6]);
+});

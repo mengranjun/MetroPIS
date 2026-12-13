@@ -139,3 +139,84 @@ test('16A01 marks both preceding stations as passed at either terminal',async({p
   });
   for(const frame of result)expect(frame).toEqual([[205,69,70],[205,69,70],[227,186,57]]);
 });
+
+test('continuous strip names clear their interchange numbers even at long stations', async ({ page }) => {
+  await page.goto('/');
+  const overlaps = await page.evaluate(async () => {
+    const { DEFAULT_STATE, selectPreset } = await import('/src/data.ts');
+    const { renderScreen } = await import('/src/renderer.ts');
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')!;
+    const fill = ctx.fillText.bind(ctx);
+    const errors: string[] = [];
+    const bottom = new Map<number, number>();
+    ctx.fillText = (text, ...args) => {
+      const [x, y] = args;
+      if (y > 120 && y < 230) {
+        const metrics = ctx.measureText(text);
+        if (y - metrics.actualBoundingBoxAscent < (bottom.get(x) ?? 0) - 1) errors.push(text);
+        bottom.set(x, y + metrics.actualBoundingBoxDescent);
+      }
+      fill(text, ...args);
+    };
+    for (const id of ['01A05','02A03','10A01','13A01','14A01']) {
+      bottom.clear();
+      renderScreen(canvas, {...selectPreset(DEFAULT_STATE, id), displayPresetId:'02A03'}, 0, 'overdoor');
+    }
+    return errors;
+  });
+  expect(overlaps).toEqual([]);
+});
+
+test('manual neighbors with matching names keep their own captions and only the middle stop is active', async ({page}) => {
+  await page.goto('/');
+  const samples = await page.evaluate(async () => {
+    const { DEFAULT_STATE } = await import('/src/data.ts');
+    const { renderScreen } = await import('/src/renderer.ts');
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')!;
+    const fill = ctx.fillText.bind(ctx), arc = ctx.arc.bind(ctx);
+    const text: string[] = [], active: number[] = [];
+    ctx.fillText = (str, ...args) => { text.push(str); fill(str, ...args); };
+    ctx.arc = (x,y,r,...args) => {
+      if ((r === 9 || r === 22) && y >= 120 && y <= 155) active.push(x);
+      arc(x,y,r,...args);
+    };
+    return ['01A06','16A01','02A03','04A02','02A05'].map(displayPresetId => {
+      active.length = 0;
+      text.length = 0;
+      const scene = {...DEFAULT_STATE, displayPresetId, neighborMode:'custom' as const,
+        previousStation:'同名站', nextStation:'同名站', followingStation:'同名站',
+        previousStationEn:'Previous', nextStationEn:'Here', followingStationEn:'Following'};
+      renderScreen(canvas, scene, 0, 'overdoor');
+      return {displayPresetId, active:[...active], names:['Previous','Here','Following'].filter(s => text.includes(s))};
+    });
+  });
+  for (const sample of samples) {
+    expect(sample.active, sample.displayPresetId).toHaveLength(1);
+    expect(sample.names, sample.displayPresetId).toHaveLength(3);
+    if (sample.displayPresetId === '16A01') expect(sample.active[0]).toBe(430);
+  }
+});
+
+test('a custom journey stays inside its information card in the combined export', async ({ page }) => {
+  await page.goto('/');
+  const boxes = await page.evaluate(async () => {
+    const { DEFAULT_STATE } = await import('/src/data.ts');
+    const { renderScreen } = await import('/src/renderer.ts');
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')!;
+    const fill = ctx.fillText.bind(ctx);
+    const boxes: number[][] = [];
+    ctx.fillText = (text, ...args) => {
+      const [x,y,maxWidth] = args;
+      if (y > 950 && text.includes('国际机场')) {
+        const half = Math.min(maxWidth ?? Infinity, ctx.measureText(text).width) / 2;
+        boxes.push([x - half, x + half]);
+      }
+      fill(text, ...args);
+    };
+    renderScreen(canvas, {...DEFAULT_STATE, neighborMode:'custom', previousStation:'国际机场第一航站楼',
+      followingStation:'国际机场第二航站楼'}, 0, 'all');
+    return boxes;
+  });
+  expect(boxes).toHaveLength(2);
+  expect(boxes.every(([l, r]) => l > 651 && r < 1842)).toBe(true);
+});

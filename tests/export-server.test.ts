@@ -6,7 +6,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
-import { createApp } from '../server/index.mjs';
+import { createApp, startServer } from '../server/index.mjs';
 
 const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
 const hasFfmpeg = spawnSync(ffmpeg, ['-version'], { windowsHide: true }).status === 0;
@@ -14,6 +14,18 @@ let fixtureRoot: string;
 let fixture: Buffer;
 let silentFixture: Buffer;
 const running: { server: Server; app: any; temporary: string }[] = [];
+
+it('reports a busy port without disrupting the already running server', async () => {
+  const first = await startServer({ port: 0, production: true });
+  try {
+    const { port } = first.server.address();
+    await expect(startServer({ port, production: true })).rejects.toMatchObject({ code: 'EADDRINUSE', port });
+    const health = await fetch(`http://127.0.0.1:${port}/api/health`);
+    expect(health.ok).toBe(true);
+  } finally {
+    await first.close();
+  }
+});
 
 async function serve(options: Record<string, unknown> = {}) {
   const temporary = await mkdtemp(join(tmpdir(), 'pis-server-test-'));

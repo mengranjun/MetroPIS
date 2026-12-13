@@ -415,7 +415,7 @@ export function getPhysicalRouteStations(state:StudioState):Station[] {
   return route;
 }
 
-function getRouteStops(state:StudioState):{stations:Station[];reverse:boolean} {
+export function getRouteStops(state:StudioState):{stations:Station[];reverse:boolean} {
   const route=getPhysicalRouteStations(state),line=getPreset(state.presetId).line;
   const reverse=line==='4'?getRingDirection(state)==='内圈':state.direction.trim()===route[0]?.zh;
   if(line!=='16')return {stations:route,reverse};

@@ -8,14 +8,25 @@ test('09A02 draws the measured 24-row lamp lattice inside a shallower gangway fr
     const { DEFAULT_STATE } = await import('/src/data.ts');
     const { renderScreen } = await import('/src/renderer.ts');
     const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')!;
-    const lamps: number[][] = [], nativeArc = ctx.arc.bind(ctx);
-    ctx.arc = ((x: number, y: number, radius: number, ...rest: any[]) => {
-      if (x >= 48 && x <= 1392 && radius < 3) lamps.push([x, y, radius]);
-      (nativeArc as any)(x, y, radius, ...rest);
-    }) as typeof ctx.arc;
-    renderScreen(canvas, { ...DEFAULT_STATE, presetId: '09A02', arrowPosition: 'hidden' }, 0, 'gangway');
-    const xs = [...new Set(lamps.map(p => p[0]))].sort((a, b) => a - b);
-    const ys = [...new Set(lamps.map(p => p[1]))].sort((a, b) => a - b);
+    renderScreen(canvas, { ...DEFAULT_STATE, presetId: '09A02', arrowPosition: 'hidden', scrollStart: 'blank' }, 0, 'gangway');
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    // Inspect the displayed lamps, including when the unlit grid is reused.
+    const centers = (length: number, offset: (i: number) => number) => {
+      const result: number[] = [];
+      let start = -1;
+      for (let i = 0; i < length; i++) {
+        const pixel = offset(i);
+        const unlit = data[pixel + 1] > 40 && data[pixel + 1] > data[pixel] + 6;
+        if (unlit && start < 0) start = i;
+        if (!unlit && start >= 0) {
+          result.push((start + i) / 2);
+          start = -1;
+        }
+      }
+      return result;
+    };
+    const xs = centers(canvas.width, x => (27 * canvas.width + x) * 4);
+    const ys = centers(canvas.height, y => (y * canvas.width + 51) * 4);
     return { width: canvas.width, height: canvas.height, columns: xs.length, rows: ys.length,
       xPitch: xs[1] - xs[0], yPitch: ys[1] - ys[0], first: [xs[0], ys[0]], last: [xs.at(-1), ys.at(-1)] };
   });

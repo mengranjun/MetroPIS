@@ -289,7 +289,7 @@ export const AnimationSettings = memo(function AnimationSettings({
         <Type size={17} aria-hidden="true" />
         <h3>LED 文字与滚动</h3>
       </div>
-      <Field label="分开播报" hint="适用于车厢连接处屏，可和老老八模式一起用。">
+      <Field label="分开播报" hint="仅影响连接处自动文案。只显示英文时，老老八模式也会播放英文。完整覆盖文案保持原样。">
         <select
           aria-label="分开播报"
           value={state.gangwayLanguage ?? 'both'}
@@ -411,7 +411,11 @@ export const AnimationSettings = memo(function AnimationSettings({
           />
         </Field>
       )}
-      <Field label="LED显示模式" hint="两行同速滚动。短句出屏后等待，两行一起开始下一轮。">
+      <Field label="LED显示模式" hint={
+        displayPreset.id === '10A02'
+          ? '10A02 连接处保留实拍单行布局。双行选项可用于双行背靠背屏。'
+          : '两行同速滚动，短句先出屏后等待下一轮。单行背靠背屏保留单行布局。'
+      }>
         <select
           aria-label="LED显示模式"
           value={state.displayMode ?? 'normal'}
