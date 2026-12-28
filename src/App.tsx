@@ -64,7 +64,7 @@ const VIDEO_EXPORT_FORMAT = IS_PAGES_BUILD ? 'WebM' : 'MP4';
 const MOBILE_WORKBENCH = '(max-width: 650px), (max-width: 950px) and (max-height: 520px) and (orientation: landscape) and (pointer: coarse)';
 type MobileView = 'preview' | 'settings';
 type PlaybackMode = 'scene' | 'timeline';
-type ProjectTimeline = { mode: PlaybackMode; segments?: TimelineSegment[] };
+type ProjectTimeline = { mode: PlaybackMode; segments?: TimelineSegment[]; modified?: boolean };
 type PreparedTrack = { file: File | null; seconds?: number; missing?: string[]; retryable?: boolean; schedule?: ReturnType<typeof scheduleTimeline> };
 type AppliedSceneQueue = AppliedQueueAudio & { mixed?: { profiles: VoiceProfiles; missing: string[]; retryable?: boolean } };
 const EMPTY_TIMELINE: TimelineSegment[] = [];
@@ -101,9 +101,10 @@ function initialState() {
     return {...stored, gangwayWidth: LED_WIDTHS.gangway.default, backToBackWidth: LED_WIDTHS.backToBack.default};
   } catch { return DEFAULT_STATE; }
 }
-function readTimelineProject(value: { mode?: unknown; timeline?: unknown }): ProjectTimeline {
+function readTimelineProject(value: { mode?: unknown; timeline?: unknown; timelineModified?: unknown }): ProjectTimeline {
   const segments = value.timeline === undefined ? undefined : parseTimeline(value.timeline);
-  return { mode: value.mode === 'timeline' && segments ? 'timeline' : 'scene', segments };
+  const modified = typeof value.timelineModified === 'boolean' ? value.timelineModified : Boolean(segments?.length);
+  return { mode: value.mode === 'timeline' && segments ? 'timeline' : 'scene', segments, modified };
 }
 function initialTimeline(): ProjectTimeline {
   try { return readTimelineProject(JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')); }
@@ -413,6 +414,7 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         ...autosaved, mode: projectTimeline.mode, timeline: projectTimeline.segments,
+        timelineModified: projectTimeline.modified,
       }));
       setAutosaveAvailable(true);
     } catch {
@@ -822,11 +824,12 @@ export default function App() {
     setProjectTimeline(previous => ({
       mode,
       segments: mode === 'timeline' ? previous.segments ?? buildTimelineSegments(state) : previous.segments,
+      modified: previous.modified ?? false,
     }));
   }
   function editTimeline(next: TimelineSegment[]) {
     setPlaying(false);
-    setProjectTimeline({ mode: 'timeline', segments: next });
+    setProjectTimeline({ mode: 'timeline', segments: next, modified: true });
   }
   function openTimelineEditor() {
     const editor = document.getElementById('timeline-editor');
@@ -835,7 +838,18 @@ export default function App() {
   }
   function changePreset(id: string) {
     if (getPreset(id).line !== line.id && segments.length) {
-      setPendingPreset(id);
+      if (projectTimeline.modified) {
+        setPendingPreset(id);
+        return;
+      }
+      const next = selectPreset(state, id);
+      setPlaying(false);
+      setProjectTimeline(current => ({
+        ...current,
+        segments: current.mode === 'timeline' ? buildTimelineSegments(next) : undefined,
+        modified: false,
+      }));
+      setState(next); seek(0);
       return;
     }
     setState(s => selectPreset(s, id)); seek(0);
@@ -845,7 +859,11 @@ export default function App() {
     const next = selectPreset(state, pendingPreset);
     if (rebuild) {
       const stops = getOrderedRouteStations(next);
-      setProjectTimeline(current => ({ ...current, segments: buildTimelineSegments(next, stops[0]?.zh, stops.at(-1)?.zh) }));
+      setProjectTimeline(current => ({
+        ...current,
+        segments: buildTimelineSegments(next, stops[0]?.zh, stops.at(-1)?.zh),
+        modified: false,
+      }));
     }
     setPlaying(false);
     setState(next); seek(0); setPendingPreset(null);
@@ -1066,7 +1084,7 @@ export default function App() {
         <button className="text-button" aria-label="导入项目" title="导入 JSON 或完整项目包" disabled={projectBusy} onClick={() => projectInput.current?.click()}><FolderOpen size={17}/><span>导入项目</span><small>导入</small></button>
         <div className="save-actions">
           <button className="button secondary save-project" aria-label="保存项目" title="保存项目设置为 JSON" onClick={() => {
-            saveBlob(new Blob([JSON.stringify({...state, mode:projectTimeline.mode, timeline:projectTimeline.segments},null,2)],
+            saveBlob(new Blob([JSON.stringify({...state, mode:projectTimeline.mode, timeline:projectTimeline.segments, timelineModified:projectTimeline.modified},null,2)],
               {type:'application/json'}),`PIS-${preset.id}.json`);
             tell('项目已保存；媒体文件不包含在 JSON 中。');
           }}><Save size={16}/><span>保存项目</span><small>保存</small></button>

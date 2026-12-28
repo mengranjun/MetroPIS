@@ -1,9 +1,25 @@
 import { expect, test } from '@playwright/test';
 
+test('unmodified timeline switches lines without prompting in both timeline and single-scene modes', async ({ page }) => {
+  await page.goto('/');
+  const line = page.getByLabel('运营线路', {exact:true});
+  await page.getByRole('button',{name:'连续报站',exact:true}).click();
+  await line.selectOption('3');
+  await expect(page.getByRole('dialog',{name:'切换运营线路'})).toHaveCount(0);
+  await expect(line).toHaveValue('3');
+  const clips = page.getByRole('group',{name:'片段预览'}).getByRole('button');
+  expect((await clips.allTextContents()).join(' ')).not.toContain('世纪大道');
+  await page.getByRole('button',{name:'单场景',exact:true}).click();
+  await line.selectOption('10');
+  await expect(page.getByRole('dialog',{name:'切换运营线路'})).toHaveCount(0);
+  await expect(line).toHaveValue('10');
+});
+
 test('changing lines protects existing segments, checks retained stops, and jumps from export to the chosen segment', async ({ page }) => {
   await page.goto('/');
   const line = page.getByLabel('运营线路', {exact:true});
   await page.getByRole('button',{name:'连续报站',exact:true}).click();
+  await page.getByLabel('片段时长（秒）',{exact:true}).fill('3');
   const clips = page.getByRole('group',{name:'片段预览'}).getByRole('button');
   const entries = () => clips.evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')));
   const old = await entries();
@@ -52,6 +68,7 @@ test('custom operating stops remain editable, while direct and express candidate
 test('a saved timeline in single-scene mode is still protected and same-line models never replace it', async({page})=>{
   await page.goto('/');
   await page.getByRole('button',{name:'连续报站',exact:true}).click();
+  await page.getByLabel('片段时长（秒）',{exact:true}).fill('3');
   await page.getByRole('button',{name:'单场景',exact:true}).click();
   await page.getByRole('button',{name:/06C03/}).first().click();
   await expect(page.getByRole('dialog',{name:'切换运营线路'})).toHaveCount(0);
