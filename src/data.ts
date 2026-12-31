@@ -343,8 +343,7 @@ function renderAnnouncement(templates: AnnouncementParts, state: StudioState, in
 /** Built-in wording for the current train and service mode, shown in the template editor. */
 export function getOrdinaryAnnouncementTemplates(state: StudioState): Required<OrdinaryAnnouncementTemplates> {
   const preset = getPreset(state.presetId);
-  const terminal = shouldShowTerminal(state) ? '本次终点站{terminal}。' : '';
-  const fullTerminal = shouldShowTerminal(state) ? '本次列车终点站{terminal}。' : '';
+  const terminal = shouldShowTerminal(state) ? '本次列车终点站{terminal}。' : '';
   const door = '开{door}边门。';
   const simpleArrival = preset.line === '4' || isLegacyLine6(preset.id) || preset.id === '09A02';
   const modern = preset.ledProfile === 'modern-single' || preset.ledProfile === 'modern-dual';
@@ -359,11 +358,11 @@ export function getOrdinaryAnnouncementTemplates(state: StudioState): Required<O
     else if (state.serviceMode16 === 'direct') {
       defaults.nextZh = '{servicePrefix}下一站终点站{station}。' + door;
       defaults.nextEn = 'Next stop is the terminal station:{stationEn}.Doors will open on the {doorEn}.';
-    } else defaults.nextZh = fullTerminal + '下一站{station}。' + door;
+    } else defaults.nextZh = terminal + '下一站{station}。' + door;
   } else if (preset.line === '4') {
     defaults.nextZh = '本次列车{ring}运行。' + defaults.nextZh;
   } else if (isLegacyLine6(preset.id)) {
-    defaults.nextZh = fullTerminal + '下一站{station}。' + door;
+    defaults.nextZh = terminal + '下一站{station}。' + door;
     defaults.nextEn = 'Next station:{stationEn}.Doors will open on the {doorEn}.';
   } else if (preset.id === '09A02') {
     defaults.nextZh = terminal + '下一站{station}。' + door;

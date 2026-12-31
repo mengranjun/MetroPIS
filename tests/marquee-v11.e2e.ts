@@ -165,7 +165,7 @@ test('09A03 and 09A04 preserve the English terminal anchor after the shared blan
       CanvasRenderingContext2D.prototype.fillText = function(text, x, y, width) {
         if (text === messages.chinese) {
           positions.chinese = x;
-          anchor = this.measureText('本次终点站曹').width;
+          anchor = this.measureText('本次列车终点站曹').width;
         }
         if (text === messages.english) {
           positions.english = x;

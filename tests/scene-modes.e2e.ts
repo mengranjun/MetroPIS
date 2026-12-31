@@ -12,7 +12,7 @@ test('3号线方向、终点和出站换乘同步更新，并保留手动终点'
   await page.getByLabel('车站名称', {exact:true}).fill('上海火车站');
   await page.getByRole('button', {name:'左侧开门', exact:true}).click();
   const message = page.locator('.message-preview');
-  await expect(message).toContainText('本次终点站上海南站。');
+  await expect(message).toContainText('本次列车终点站上海南站。');
   await expect(message).toContainText('开左边门。可换乘4号线。乘客持有效车票');
   await expect(message).toContainText('一票换乘1号线');
   await expect(message).toContainText('You can transfer to Line 4. Passengers holding the valid tickets can transfer to Line 1');

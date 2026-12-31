@@ -46,7 +46,7 @@ test('09A03 and 09A04 English begins under the center of the Chinese terminal na
   try{for(const presetId of ['09A03','09A04']){
    const state={...DEFAULT_STATE,presetId,nextStation:'肇嘉浜路',nextStationEn:'Zhaojiabang Road',terminal:'曹路',phase:'next',transferMode:'off',displayMode:'bilingual-scroll',arrowPosition:'hidden'} as typeof DEFAULT_STATE;
    const parts=buildMessageParts(state);zh=0;en=0;expected=0;
-   CanvasRenderingContext2D.prototype.fillText=function(text,x,y,w){if(text===parts.chinese){zh=x;expected=this.measureText('本次终点站曹').width;}if(text===parts.english)en=x;if(w===undefined)native.call(this,text,x,y);else native.call(this,text,x,y,w);};
+   CanvasRenderingContext2D.prototype.fillText=function(text,x,y,w){if(text===parts.chinese){zh=x;expected=this.measureText('本次列车终点站曹').width;}if(text===parts.english)en=x;if(w===undefined)native.call(this,text,x,y);else native.call(this,text,x,y,w);};
    renderScreen(c,state,0,'gangway');out.push({presetId,zh,en,expected});
   }}finally{CanvasRenderingContext2D.prototype.fillText=native;}return out;
  });for(const row of results)expect(row.en-row.zh,row.presetId).toBeCloseTo(row.expected,1);

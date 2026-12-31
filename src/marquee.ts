@@ -70,7 +70,10 @@ export function marqueePlacements(
     period = Math.max(period, last.start + last.width + layout.viewportWidth) + pixelsPerSecond;
   }
   const traveled = seconds * pixelsPerSecond;
-  const offset = (singlePass ? traveled : traveled % period) - entry;
+  const progress = singlePass ? traveled : traveled % period;
+  // Avoid a stray trailing glyph when a fractional width rounds across the cycle boundary.
+  if (startMode === 'blank' && progress < pixelsPerSecond) return [];
+  const offset = progress - entry;
   const visible: Placement[] = [];
   for (const segment of layout.segments) {
     const start = segment.start - offset;
