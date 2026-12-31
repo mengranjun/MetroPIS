@@ -424,11 +424,24 @@ export async function requestSystemSpeech(text: string, language: string, signal
   }
 }
 
+/** Remove only prolonged near-silence on a requested edge of a synthesized mono fragment. */
+function quietEdgeCut(buffer: AudioBuffer, end: boolean): number {
+  if (buffer.numberOfChannels !== 1) return 0;
+  const samples = buffer.getChannelData(0);
+  let quiet = 0;
+  // Stop at the first sample above -60 dBFS, retaining 40 ms for quiet consonants.
+  while (quiet < samples.length && Math.abs(samples[end ? samples.length - 1 - quiet : quiet]) <= .001) quiet++;
+  if (quiet === samples.length || quiet <= buffer.sampleRate * .08) return 0;
+  return quiet - Math.round(buffer.sampleRate * .04);
+}
+
 /** Decode every enabled source, then concatenate PCM with silence and gain. No media plays during rendering. */
 export async function renderAudioQueue(
   assets: readonly AudioAsset[], queue: readonly AudioQueueItem[], signal?: AbortSignal,
   onProgress?: (fraction: number) => void,
   queueContext?: AudioQueueContext,
+  /** Trim the two facing edges at these enabled item indices. Never change configured delays. */
+  trimBefore?: ReadonlySet<number>,
 ): Promise<File> {
   checkAbort(signal);
   const enabled = queueContext ? resolveAudioQueue(queue, queueContext) : queue.filter(item => item.enabled);
@@ -447,7 +460,7 @@ export async function renderAudioQueue(
   try {
     onProgress?.(0);
     const decoded = new Map<string, AudioBuffer>();
-    const buffers: AudioBuffer[] = [];
+    const buffers: { buffer: AudioBuffer; first: number; frames: number }[] = [];
     let totalFrames = 0;
     for (let index = 0; index < enabled.length; index++) {
       checkAbort(signal);
@@ -467,23 +480,27 @@ export async function renderAudioQueue(
         if (!Number.isFinite(buffer.duration) || buffer.duration <= 0 || !buffer.numberOfChannels) throw new Error(`“${asset.name}”没有可用的音频内容。`);
         if (!speak) decoded.set(asset.id, buffer);
       }
-      buffers.push(buffer);
-      totalFrames += Math.round(item.delayBefore * OUTPUT_SAMPLE_RATE) + Math.round(buffer.duration * OUTPUT_SAMPLE_RATE);
+      const first = trimBefore?.has(index) ? quietEdgeCut(buffer, false) : 0;
+      const tail = trimBefore?.has(index + 1) ? quietEdgeCut(buffer, true) : 0;
+      const duration = first || tail ? (buffer.length - first - tail) / buffer.sampleRate : buffer.duration;
+      const frames = Math.round(duration * OUTPUT_SAMPLE_RATE);
+      buffers.push({ buffer, first, frames });
+      totalFrames += Math.round(item.delayBefore * OUTPUT_SAMPLE_RATE) + frames;
       if (totalFrames > MAX_AUDIO_QUEUE_SECONDS * OUTPUT_SAMPLE_RATE) throw new Error('合成音频总时长不能超过 600 秒，请缩短片段或等待时间。');
       onProgress?.((index + 1) / enabled.length * 0.6);
     }
     const pcm = new ArrayBuffer(totalFrames * 2), view = new DataView(pcm);
     let offset = 0, yieldedAt = 0;
     for (const [index, item] of enabled.entries()) {
-      const buffer = buffers[index];
+      const { buffer, first, frames } = buffers[index];
       const channels = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
       offset += Math.round(item.delayBefore * OUTPUT_SAMPLE_RATE);
-      const frames = Math.round(buffer.duration * OUTPUT_SAMPLE_RATE), ratio = buffer.sampleRate / OUTPUT_SAMPLE_RATE;
+      const ratio = buffer.sampleRate / OUTPUT_SAMPLE_RATE;
       for (let start = 0; start < frames; start += OUTPUT_SAMPLE_RATE) {
         checkAbort(signal);
         const end = Math.min(start + OUTPUT_SAMPLE_RATE, frames);
         for (let frame = start; frame < end; frame++) {
-          const position = frame * ratio, lower = Math.min(Math.floor(position), buffer.length - 1), upper = Math.min(lower + 1, buffer.length - 1);
+          const position = first + frame * ratio, lower = Math.min(Math.floor(position), buffer.length - 1), upper = Math.min(lower + 1, buffer.length - 1);
           const fraction = position - lower;
           let sample = 0;
           for (const channel of channels) sample += channel[lower] + (channel[upper] - channel[lower]) * fraction;

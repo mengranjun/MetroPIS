@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, Copy, ListVideo, Plus, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, AudioLines, Check, ChevronLeft, ChevronRight, Copy, ListVideo, Plus, Trash2, Undo2 } from 'lucide-react';
 import { getOrderedRouteStations, getPreset } from './data';
 import type { Station, StudioState } from './model';
 import {
@@ -17,6 +17,7 @@ type EditorProps = {
   onCooldownChange: (seconds: number) => void;
   onChange: (segments: TimelineSegment[]) => void;
   onSeek: (seconds: number) => void;
+  onExportAiAudio?: () => void;
 };
 
 const phases = { next: '下一站', arriving: '到站' };
@@ -122,7 +123,7 @@ type StructuralEdit = {
 
 // The playback clock advances every frame. The editor only needs updates at clip boundaries.
 export const TimelineEditor = memo(function TimelineEditor({
-  state, segments, playbackSegments, activeIndex, playing = false, cooldown, onCooldownChange, onChange, onSeek,
+  state, segments, playbackSegments, activeIndex, playing = false, cooldown, onCooldownChange, onChange, onSeek, onExportAiAudio,
 }: EditorProps) {
   const route = useMemo(() => getOrderedRouteStations(state), [state]);
   const routeKey = useMemo(() => route.map(s => s.zh).join('|'), [route]);
@@ -220,9 +221,14 @@ export const TimelineEditor = memo(function TimelineEditor({
           <ArrowUp size={14} aria-hidden="true"/>返回多屏预览
         </button>
       </div>
-      <button ref={addButton} className="button secondary" disabled={!canAdd} onClick={() => insert(false)}>
-        <Plus size={15} aria-hidden="true"/>添加片段
-      </button>
+      <div className="tl-header-actions">
+        {onExportAiAudio && <button className="button secondary" type="button" disabled={!segments.length} onClick={onExportAiAudio}>
+          <AudioLines size={15} aria-hidden="true"/>导出 AI 音频
+        </button>}
+        <button ref={addButton} className="button secondary" disabled={!canAdd} onClick={() => insert(false)}>
+          <Plus size={15} aria-hidden="true"/>添加片段
+        </button>
+      </div>
     </div>
     <div className="tl-setup">
       <RouteRange key={routeKey} state={state} route={route} onGenerate={next => {

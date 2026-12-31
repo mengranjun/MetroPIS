@@ -52,6 +52,26 @@ body:has(.modal-backdrop) { overflow: hidden; }
 .export-progress p { display: flex; justify-content: space-between; gap: 9px; }
 .modal-actions { position: sticky; bottom: -22px; z-index: 2; margin: 15px -2px -22px; padding: 15px 2px 18px; border-top: 1px solid var(--border); justify-content: flex-end; background: var(--surface); }
 .modal-actions .button { min-height: 40px; }
+.modal-action-start { margin-right: auto; }
+.standalone-ai-export { margin-block: 6px 14px; }
+.ai-audio-export-modal h2 { display: inline-flex; align-items: center; gap: 8px; }
+.ai-audio-export-modal h2 svg { color: var(--accent); }
+.ai-audio-export-modal .export-options .field:nth-child(3) { grid-column: auto; }
+.ai-audio-export-modal .export-options .field:nth-child(3):last-child { grid-column: 1 / -1; }
+.ai-export-status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin: 8px 0; }
+.ai-export-status-row .error-note { margin: 0; flex: 1 1 200px; }
+.ai-export-preview ul { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow: auto; display: grid; gap: 8px; }
+.ai-export-preview li { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.55; }
+.ai-export-preview li.muted { opacity: .65; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-export-preview li > strong { display: block; color: var(--ink); font-size: 12px; }
+.ai-export-preview li > span { color: var(--muted); }
+.ai-export-preview li p { margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
+.ai-export-preview li b { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 11px; }
+.ai-export-result { display: grid; gap: 10px; margin-top: 12px; padding: 12px; border: 1px solid #d7d2ff; border-radius: 10px; background: #f7f6ff; }
+.ai-export-result-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.ai-export-result-head span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ai-export-result audio { width: 100%; height: 38px; }
+.ai-export-result .button { justify-self: start; }
 .ai-generation-floating {
   position: fixed;
   z-index: 51;

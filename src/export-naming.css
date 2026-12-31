@@ -1,0 +1,60 @@
+.export-naming-panel { grid-column: 1 / -1; min-width: 0; }
+.pron-naming { margin-top: 12px; font-size: 12px; }
+.pron-naming summary { color: var(--accent-hover); }
+.pron-naming .export-naming-tokens { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pron-naming .export-naming-tokens > :first-child { grid-column: span 2; }
+.pron-naming .export-naming-preview p { grid-template-columns: 2em minmax(0, 1fr); gap: 8px; }
+.export-naming-summary-preview {
+  color: var(--accent-hover);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  margin-left: 12px;
+}
+.export-naming-panel[open] .export-naming-summary-preview { display: none; }
+.export-naming-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+}
+.export-naming-fields .field { margin: 0; }
+.export-naming-fields .field-label { margin-bottom: 5px; }
+.export-naming-fields .text-button { justify-self: start; }
+.export-naming-tokens { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: -5px; }
+.export-naming-tokens[data-mode=scene] > :first-child { grid-column: span 2; }
+.export-token-chip {
+  border-radius: 6px;
+  padding: 4px 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent-hover);
+  font-size: 12px;
+  min-height: 30px;
+}
+.export-token-chip:enabled:hover { background: var(--accent-soft); border-color: var(--accent); }
+.export-naming-labels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.export-naming-preview {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.export-naming-preview p { display: grid; grid-template-columns: 3em minmax(0, 1fr); gap: 12px; }
+.export-naming-preview [data-current=true] { color: var(--accent-hover); font-weight: 600; }
+@media (min-width: 530px) {
+  .export-naming-tokens[data-mode=scene] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .export-naming-labels:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 529px) {
+  .export-naming-summary-preview { display: block; margin: 4px 0 0; }
+}
+@media (any-pointer: coarse), (max-width: 650px) {
+  .export-token-chip { min-height: 40px; }
+}

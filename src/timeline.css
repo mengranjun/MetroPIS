@@ -26,7 +26,8 @@
 .tl-header h2 { font-size:16px; margin:0 }
 .tl-header svg,.tl-editor .text-button,.tl-actions button { color:var(--accent) }
 .tl-header span,.tl-hint { color:var(--muted); font-size:12px; line-height:1.65; margin:0 }
-.tl-header > button { margin-left:auto }
+.tl-header > button,.tl-header-actions { margin-left:auto }
+.tl-header-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
 .tl-summary { gap:14px; justify-content:space-between }
 .tl-setup,.tl-range,.tl-cooldown,.tl-fields {
   display:grid;
@@ -242,7 +243,7 @@
   .tl-actions > div { width:100% }
   .tl-actions button { flex:1; justify-content:center; min-height:40px; padding:4px }
   .tl-volume { grid-column:span 1; gap:0 }
-  .tl-header { row-gap:0 }
+  .tl-header { row-gap:6px }
   .tl-summary { flex-basis:100%; order:1; gap:4px }
   .tl-setup { margin-top:6px }
   .tl-editor :is(input:not([type=range]),select,.button,.text-button) { min-height:42px }

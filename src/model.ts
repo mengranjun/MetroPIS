@@ -30,7 +30,7 @@ export const HOLD_TEXT_STYLE = {
   textColor: '#ffffff', background: '#1557a6',
 } as const;
 export type OrdinaryAnnouncementTemplates = Partial<Record<'nextZh' | 'nextEn' | 'arrivalZh' | 'arrivalEn', string>>;
-export type PronunciationReading = { text: string; clipId?: string; voiceName?: string };
+export type PronunciationReading = { text: string; splitRoad?: boolean; clipId?: string; voiceName?: string };
 export type StationPronunciation = {
   line: string; station: string;
   readings: Partial<Record<'zh-CN' | 'en-US', PronunciationReading>>;

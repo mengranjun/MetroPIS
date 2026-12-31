@@ -1,18 +1,17 @@
 import { resolveAudioQueue, stationMismatch, type AudioAsset, type AudioLibraryState, type AudioQueueContext, type AudioQueueItem, type QueueAnnouncementRole } from './audio-library';
 import type { VoiceLanguage } from './voice-profiles';
+import { pronunciationRun, type PronunciationRun } from './station-pronunciation';
 
 type SpeechCue = { role: QueueAnnouncementRole; language: VoiceLanguage };
 type NameKind = 'station' | 'terminal';
-export type QueueSpeechInsertion = ({ beforeId: string; afterId?: never } | { afterId: string; beforeId?: never }) & {
+export type QueueSpeechInsertion = ({ beforeId: string; afterId?: never } | { afterId: string; beforeId?: never }) & PronunciationRun & {
   /** Omit this dependent arrival ending if the station name could not be rendered. */
   recordedSuffixId?: string;
   language: VoiceLanguage;
-  text: string;
   kind: NameKind | 'door' | 'transfer';
   volume: number;
   /** The transfer suffix completes this recording. Skip its prefix if synthesis fails. */
   recordedPrefix?: true;
-  clipId?: string;
   clipPrefix?: string;
 };
 
@@ -189,15 +188,15 @@ export function planQueueSpeech(library: AudioLibraryState, context: AudioQueueC
     const namesTerminalStop = kind === 'station' && terminalStop;
     if (present.has(key) || (namesTerminalStop && name && name === names.terminal?.trim() && recordedTerminals.has(language))) continue;
     const pronunciation = context.pronunciation?.[kind][language];
-    const spokenName = pronunciation?.text || name;
-    const prefix = namesTerminalStop && spokenName && !terminalMarkers.has(language)
+    const reading = pronunciation?.text ? pronunciation : { text: name };
+    const prefix = namesTerminalStop && reading.text && !terminalMarkers.has(language)
       ? (language === 'zh-CN' ? '终点站，' : 'the terminal station, ') : '';
-    const text = prefix + spokenName;
+    const run = pronunciationRun(reading, prefix);
     // A preceding station/terminal prefix and a following “到了” share one name.
     const recordedSuffixId = kind === 'station' && arrivalEndings.get(language);
-    insertions.push({ ...(before ? { beforeId: item.id } : { afterId: item.id }), language, text, kind, volume: item.volume,
+    insertions.push({ ...(before ? { beforeId: item.id } : { afterId: item.id }), language, ...run, kind, volume: item.volume,
       ...(recordedSuffixId ? { recordedSuffixId } : {}),
-      ...(pronunciation?.clipId ? {clipId: pronunciation.clipId, ...(prefix ? {clipPrefix: prefix} : {})} : {}) });
+      ...(run.clipId && prefix ? { clipPrefix: prefix } : {}) });
     present.add(key);
   }
 

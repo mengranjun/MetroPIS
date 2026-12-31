@@ -12,8 +12,41 @@
   font-weight: 650;
   padding: 0 5px;
 }
-.pron-reading label { display: grid; gap: 5px; font-size: 12px; }
-.pron-reading input, .pron-player audio { width: 100%; min-width: 0; }
+.pron-reading label { font-size: 12px; }
+.pron-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 5px;
+  margin-bottom: 5px;
+}
+.pron-reading input:not([type=checkbox]), .pron-player audio { width: 100%; min-width: 0; }
+.pron-reading .pron-road {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pron-road input { margin: 0; width: 16px; height: 16px; }
+.pron-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 117px), 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+.pron-controls .button { font-size: 12px; padding-inline: 5px; gap: 4px; }
+.pron-controls .pron-export { color: var(--accent); border-color: #ccc6fa; }
+.pron-adopted, .pron-reading .pron-parts {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+.pron-adopted small, .pron-parts strong { color: var(--accent-hover); }
 .pron-actions, .pron-saved {
   display: flex;
   flex-wrap: wrap;
@@ -43,14 +76,24 @@
   margin-top: 9px;
 }
 .pron-take {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   border-radius: 8px;
   background: var(--soft);
   padding: 9px;
 }
 .pron-take[data-adopted="true"] { background: var(--accent-soft); color: var(--accent); }
-.pron-take strong { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-.pron-take .pron-actions { margin: 2px 0 0; }
+.pron-take strong { display: flex; align-items: center; gap: 3px; font-size: 13px; }
+.pron-adopted .pron-actions { margin: 2px 0 0; }
+.pron-take-actions {
+  margin-top: auto;
+  padding-top: 4px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 4px;
+}
+.pron-take-actions .text-button:only-child { grid-column: 1 / -1; justify-self: start; }
 .pron-take small, .pron-reading > small, .pron-player small {
   display: block;
   overflow-wrap: anywhere;
@@ -62,6 +105,7 @@
   padding: 4px 0;
   min-height: 32px;
   font-size: 12px;
+  gap: 4px;
   overflow-wrap: anywhere;
   white-space: normal;
   text-align: left;
@@ -77,6 +121,27 @@
   background: var(--accent-soft);
 }
 .pron-player audio { grid-column: 1 / -1; height: 36px; }
+.pron-playback {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pron-playback input[type=range] { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
+.pron-playback > input { grid-column: 2 / -1; }
+.pron-playback label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px; }
+.pron-playback button {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  height: 36px;
+  width: 36px;
+  background: var(--surface);
+  border-radius: 50%;
+}
 @media (max-width: 650px), (any-pointer: coarse) {
-  .pron-panel .pron-reading .text-button, .pron-saved button, .pron-player button, .pron-player audio { min-height: 44px; min-width: 44px; }
+  .pron-panel .pron-reading .text-button, .pron-saved button, .pron-player button, .pron-player audio, .pron-reading .pron-road { min-height: 44px; min-width: 44px; }
 }

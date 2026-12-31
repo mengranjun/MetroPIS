@@ -151,7 +151,7 @@ test('single-scene AI text is saved independently and screen edits leave generat
     await page.screenshot({ path: testInfo.outputPath('ai-generation-mobile.png') });
     await page.setViewportSize(desktop);
     english.resolve();
-    expect((await download).suggestedFilename()).toMatch(/AI播报\.wav$/);
+    expect((await download).suggestedFilename()).toBe('世纪大道站-预备-AI音频-6号线.wav');
     expect(requests.map(request => [request.language, request.text])).toEqual([
       ['zh-CN', '中文朗读专用。'], ['en-US', 'Independent English announcement.'],
     ]);
@@ -276,4 +276,79 @@ test('a short clone speaks once per single-scene cycle', async ({ page }) => {
   await expect.poll(playback).toEqual({ starts: 1, loop: false, ended: true });
   await page.getByRole('slider', { name: '播放进度' }).fill('19.9');
   await expect.poll(async () => (await playback()).starts).toBe(2);
+});
+
+test('standalone AI audio export works from sound tab, video export dialog, and timeline without changing engine', async ({ page }) => {
+  const requests: Array<{ text: string; language: 'zh-CN' | 'en-US' }> = [];
+  await page.route('**/api/voice-clone/status', route => route.fulfill({ json: { configured: true, status: 'ready' } }));
+  await page.route('**/api/voice-clone', async route => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ contentType: 'audio/wav', body: tone(.5) });
+  });
+
+  await page.goto('/');
+  await installVoices(page, ['zh-CN', 'en-US']);
+  await page.getByRole('button', { name: '导出视频', exact: true }).click();
+  await page.getByRole('dialog', { name: '导出视频' }).getByRole('button', { name: '仅导出 AI 音频' }).click();
+  const dialog = page.getByRole('dialog', { name: '导出 AI 音频' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('AI 音频导出语种').selectOption('zh-CN');
+  const firstDownload = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: '导出 AI 音频 WAV' }).click();
+  expect((await firstDownload).suggestedFilename()).toBe('世纪大道站-预备-AI音频-6号线.wav');
+  await expect(dialog.getByRole('button', { name: '重新下载 WAV' })).toBeVisible();
+  expect(requests.map(request => request.language)).toEqual(['zh-CN']);
+  await dialog.getByRole('button', { name: '返回' }).click();
+
+  await page.getByRole('tab', { name: '声音', exact: true }).click();
+  await expect(page.getByLabel('自动播报引擎')).toHaveValue('system');
+  await page.getByRole('button', { name: '单独导出 AI 音频…' }).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '返回' }).click();
+
+  await page.getByRole('button', { name: '连续报站', exact: true }).click();
+  await page.locator('#timeline-editor').getByRole('button', { name: '导出 AI 音频' }).click();
+  await expect(dialog.getByLabel('AI 音频导出范围')).toHaveValue('timeline');
+  await expect(dialog.getByLabel('AI 音频时间轴模式')).toHaveValue('compact');
+  await dialog.getByRole('button', { name: '返回' }).click();
+});
+
+test('Line 22 video and WAV use the previewed filenames, including changes saved across dialogs', async ({ page }) => {
+  await page.route('**/api/voice-clone/status', route => route.fulfill({ json: { configured: true, status: 'ready' } }));
+  await page.route('**/api/voice-clone', route => route.fulfill({ contentType: 'audio/wav', body: tone(.5) }));
+  await page.goto('/');
+  await installVoices(page, ['en-US']);
+  await page.getByLabel('运营线路', { exact: true }).selectOption('22');
+  await page.getByLabel('车站名称', { exact: true }).fill('申江路');
+  await page.getByRole('group', { name: '报站阶段' }).getByRole('button', { name: '到站', exact: true }).click();
+  const open = page.getByRole('button', { name: '导出视频', exact: true });
+  const panel = page.locator('.export-naming-panel');
+  await open.click();
+  await expect(panel.locator('summary')).toContainText('申江路站-到了-视频-22号线.mp4');
+  await page.getByLabel('导出画面').selectOption('gangway');
+  await page.getByLabel('导出时长模式').selectOption('custom');
+  await page.getByLabel('自定义导出时长').fill('2');
+  await page.getByLabel('导出帧率').fill('5');
+  const mp4 = page.waitForEvent('download');
+  await page.getByRole('button', { name: '生成 MP4', exact: true }).click();
+  expect((await mp4).suggestedFilename()).toBe('申江路站-到了-视频-22号线.mp4');
+
+  await open.click();
+  await panel.locator('summary').click();
+  await page.getByLabel('导出命名方案').selectOption('line-station-phase-type');
+  await page.getByLabel('到站命名文字').fill('抵达');
+  await expect(panel).toContainText('22号线-申江路站-抵达-视频.mp4');
+  await page.getByRole('button', { name: '仅导出 AI 音频' }).click();
+  await expect(panel.locator('summary')).toContainText('22号线-申江路站-抵达-AI音频.wav');
+  await panel.locator('summary').click();
+  await page.getByLabel('导出命名模板').fill('{stationUnit}_{phase}_{lang}_{type}');
+  await expect(panel).toContainText('申江路站_抵达_英文_AI音频.wav');
+  const audio = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 AI 音频 WAV', exact: true }).click();
+  expect((await audio).suggestedFilename()).toBe('申江路站_抵达_英文_AI音频.wav');
+  await page.reload();
+  await open.click();
+  await expect(panel.locator('summary')).toContainText('22号线-申江路站-抵达-视频.mp4');
+  await page.getByRole('button', { name: '仅导出 AI 音频' }).click();
+  await expect(panel.locator('summary')).toContainText('申江路站_抵达_英文_AI音频.wav');
 });

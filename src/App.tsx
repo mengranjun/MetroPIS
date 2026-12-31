@@ -16,6 +16,9 @@ import { PlaybackBar } from './PlaybackBar';
 import { Screen } from './Screen';
 import { useStudioAction } from './useStudioAction';
 import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration } from './export-settings';
+import { formatExportFilename, getExportSubject, loadExportNaming, saveExportNaming, type ExportNamingConfig } from './export-naming';
+import { ExportNamingEditor } from './ExportNamingEditor';
+import { saveBlob } from './download';
 import { advancePlayback, playbackPosition, createPreviewClock } from './playback';
 import { createVideoSource } from './video';
 import type { AudioWorkbenchHandle } from './AudioWorkbench';
@@ -33,6 +36,8 @@ import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTim
 import { getSceneAudioContext, prepareTimelinePlayback } from './timeline-audio';
 import { createPortableProjectPackage, PROJECT_PACKAGE_EXTENSION, readProjectPackage, restorePronunciationClips } from './project-package';
 
+import { getAiAudioNaming, resolveEffectiveLanguageMode, type AiAudioScope } from './ai-audio-export';
+import { AiAudioExportDialog } from './AiAudioExportDialog';
 import { AiGenerationStatus, type AiGenerationProgress } from './AiGenerationStatus';
 import { getAiSpeechTexts } from './ai-speech';
 import { getActiveVoiceProfiles, loadVoiceProfiles, subscribeToVoiceProfiles, type VoiceProfiles } from './voice-profiles';
@@ -110,9 +115,6 @@ function initialTimeline(): ProjectTimeline {
   try { return readTimelineProject(JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')); }
   catch { return { mode: 'scene' }; }
 }
-function saveBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
 export default function App() {
   const [state, setState] = useState<StudioState>(initialState);
   const [projectTimeline, setProjectTimeline] = useState(initialTimeline);
@@ -156,12 +158,22 @@ export default function App() {
   const [showSources, setShowSources] = useState<'current' | 'guide' | false>(false);
 
   const [exportOpen, setExportOpen] = useState(false); const [scope, setScope] = useState<ScreenScope>('all');
+  const [aiAudioOpen, setAiAudioOpen] = useState(false);
+  const [aiAudioInitialScope, setAiAudioInitialScope] = useState<AiAudioScope>('scene');
+  const aiAudioBusyRef = useRef(false);
   const [pendingPreset, setPendingPreset] = useState<string | null>(null);
-  const activeDialog = pendingPreset ? 'route' : focus ? 'focus' : exportOpen ? 'export' : showSources ? 'sources' : null;
+  const activeDialog = pendingPreset ? 'route' : focus ? 'focus' : aiAudioOpen ? 'aiAudio' : exportOpen ? 'export' : showSources ? 'sources' : null;
   const previewVisible = !activeDialog && (!mobileLayout || mobileView === 'preview');
   const workbench = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const [exportSettings, setExportSettings] = useState(DEFAULT_EXPORT_SETTINGS);
+  const [exportNaming, setExportNaming] = useState(loadExportNaming);
+  const changeExportNaming = useCallback((next: ExportNamingConfig) => {
+    setExportNaming(next);
+    saveExportNaming(next);
+  }, []);
+  // Freeze date/time tokens for the dialog so a long render gets the previewed name.
+  const exportTimestamp = useMemo(() => new Date(), [exportOpen, aiAudioOpen]);
   const [progress, setProgress] = useState<number | null>(null); const [exportStage, setExportStage] = useState('');
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [audioMetadata, setAudioMetadata] = useState<{file: File; seconds: number}>();
@@ -382,11 +394,11 @@ export default function App() {
   }, [applyVoiceProfiles]);
 
   useEffect(() => {
-    if (IS_PAGES_BUILD || !soundVisited) return;
+    if (IS_PAGES_BUILD || (!soundVisited && !aiAudioOpen)) return;
     const abort = new AbortController();
     void loadVoice().then(module => module.readVoiceStatus(abort.signal)).then(setVoiceStatus, () => {});
     return () => abort.abort();
-  }, [soundVisited]);
+  }, [soundVisited, aiAudioOpen]);
 
   useEffect(() => {
     setTimelineAudio(null);
@@ -567,7 +579,12 @@ export default function App() {
   }, [browserTimeline, playing, playbackSound, displayedSegment, previewState, timelineCycle, coolingDown]);
   useEffect(() => { return () => { abortRef.current?.abort(); window.speechSynthesis?.cancel(); }; }, []);
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') { setPendingPreset(null); setFocus(null); setShowSources(false); if (!abortRef.current) setExportOpen(false); } };
+    const handler = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setPendingPreset(null); setFocus(null); setShowSources(false);
+      if (!abortRef.current) setExportOpen(false);
+      if (!aiAudioBusyRef.current) setAiAudioOpen(false);
+    };
     document.addEventListener('keydown', handler); return () => document.removeEventListener('keydown', handler);
   }, []);
 
@@ -765,7 +782,13 @@ export default function App() {
       signal.throwIfAborted();
       if (timelineActive && output) applyTimelineTrack(output);
       else if (useMixedQueue && output) setPreparedScene(output);
-      if (output?.file) saveBlob(output.file, `PIS-${preset.id}-${useMixedQueue ? '混合播报' : 'AI播报'}.wav`);
+      if (output?.file) {
+        const language = resolveEffectiveLanguageMode(voiceProfiles, 'both') ?? 'both';
+        saveBlob(output.file, formatExportFilename({
+          ...getAiAudioNaming(state, projectTimeline.mode, language, exportNaming),
+          ...(useMixedQueue ? { typeLabelOverride: '混合播报', audioTagOverride: '混合播报' } : {}),
+        }));
+      }
       const warning = trackNotice(output);
       if (warning) tell(warning);
       else if (!output?.file) tell('当前场景无可下载的播报。');
@@ -940,7 +963,11 @@ export default function App() {
           if (api) await api.restoreProjectQueue(next.library);
           else await restoreWorkbenchSnapshot(next.library);
         }
+        cancelVoicePreparation();
         setPlaying(false);
+        // The same reading and clip ID may now have audio restored from the package.
+        setPreparedScene(null);
+        setTimelineAudio(null);
         seek(0);
         setState(next.state);
         setProjectTimeline(nextTimeline);
@@ -992,13 +1019,16 @@ export default function App() {
       const blob = await exportVideo({ state: { ...state }, timeline: exportTimeline,
         scope, audioFile:exportAudio, videoFile, settings:exportSettings, loopAudio: usePreparedVoice ? false : undefined,
         signal: controller.signal, onProgress: (value, stage) => { setProgress(value); setExportStage(stage); } });
-      const title = timelineActive ? '连续报站' : state.nextStation.replace(/[\\/:*?"<>|]/g,'');
-      saveBlob(blob, `上海地铁-${state.presetId}-${title}-${scope}.${VIDEO_EXPORT_FORMAT.toLowerCase()}`);
+      saveBlob(blob, formatExportFilename(videoNaming));
       tell(`${VIDEO_EXPORT_FORMAT} 已生成并开始下载${warning ? `。${warning}` : ''}`); setExportOpen(false);
     } catch (err) { tell(controller.signal.aborted ? '已取消导出' : err instanceof Error ? err.message : '导出失败'); }
     finally { setVoiceProgress(null); setProgress(null); abortRef.current = null; }
   }
   const scopeNames: Record<ScreenScope,string> = { all:'整组屏幕', overdoor:'车门 / 车窗上方', gangway:'车厢连接处', tv:'车门旁电视',backToBack:'立柱背靠背显示屏' };
+  const videoNaming = {
+    ...getExportSubject(state), config: exportNaming, kind: 'video' as const, mode: projectTimeline.mode,
+    extension: VIDEO_EXPORT_FORMAT, scope, scopeName: scopeNames[scope], now: exportTimestamp,
+  };
   const voiceGenerationNotice = voiceProgress && <AiGenerationStatus progress={voiceProgress} onCancel={() => {
     if (abortRef.current) abortRef.current.abort();
     else cancelVoicePreparation();
@@ -1029,6 +1059,27 @@ export default function App() {
     seek(timelineFrame ? getTimelineDuration(visualSchedule.segments.slice(0, timelineFrame.index)) : 0);
     update({sound:true});
   });
+  function openAiAudioExport(initialScope?: AiAudioScope) {
+    setPlaying(false);
+    if (timelineAbort.current) cancelVoicePreparation();
+    setExportOpen(false);
+    setFocus(null);
+    setAiAudioInitialScope(initialScope ?? (timelineActive && segments.length ? 'timeline' : 'scene'));
+    setAiAudioOpen(true);
+  }
+  function openVoiceSettings() {
+    setAiAudioOpen(false);
+    if (mobileLayout) changeMobileView('settings');
+    setSoundVisited(true);
+    setTab('sound');
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const heading = document.getElementById('setting-voice');
+      heading?.scrollIntoView({ block: 'start' });
+      heading?.focus({ preventScroll: true });
+    }));
+  }
+  const onBusyAiAudio = useCallback((busy: boolean) => { aiAudioBusyRef.current = busy; }, []);
+  const onExportAiAudio = useStudioAction(() => openAiAudioExport('timeline'));
   const onEditTimeline = useStudioAction(editTimeline);
   const onCooldown = useStudioAction((value: number) => update({timelineCooldownSeconds:value}));
   const onJump = useStudioAction(jumpToCheckedSegment);
@@ -1156,6 +1207,8 @@ export default function App() {
               <button className="text-button" type="button" disabled={preparingTimeline || (!useMixedQueue && !hasVoiceProfile) || (timelineActive && !anyAudibleSegment())}
                 onClick={() => void downloadCloneAudio()}><Download size={14}/>{useMixedQueue ? '下载混合播报 WAV' : '下载 AI 播报 WAV'}</button>
             </>}
+            <button className="button secondary full-width standalone-ai-export" type="button"
+              onClick={() => openAiAudioExport()}><AudioLines size={15} aria-hidden="true"/>单独导出 AI 音频…</button>
             <Field label={`音量 · ${Math.round(state.volume * 100)}%`}><input aria-label="音量" aria-valuetext={`${Math.round(state.volume * 100)}%`} type="range" min={0} max={1} step={.05} value={state.volume} onChange={e => update({volume:+e.target.value})}/></Field>
             <button className="audio-drop" onClick={() => audioInput.current?.click()}><FileUp size={24}/><strong>{appliedQueue?'已使用分阶段播报队列':audioFile ? audioFile.name : '导入实车播报音源'}</strong><span>MP3 / WAV / M4A / OGG · 最大 100 MB</span></button>
             {(audioFile||appliedQueue) && <button className="text-button remove-audio" onClick={() => {setAudioFile(null);setAppliedQueue(null); tell('已移除音源');}}><X size={14}/>移除音源</button>}
@@ -1175,10 +1228,10 @@ export default function App() {
             </Suspense>
             <Suspense fallback={<p role="status">正在载入车站发音卡…</p>}>
               <StationPronunciationPanel state={previewState} profiles={voiceProfiles} active={tab === 'sound' && (!mobileLayout || mobileView === 'settings')}
-                onChange={onPronunciations}/>
+                onChange={onPronunciations} naming={exportNaming} onNamingChange={changeExportNaming}/>
             </Suspense>
             <Suspense fallback={<p role="status">正在载入音频工作台…</p>}><AudioWorkbench ref={audioWorkbench} line={line.id} presetId={preset.id} context={workbenchContext}
-            phaseContexts={workbenchPhases} stationOptions={stationSuggestions} voiceProfiles={voiceProfiles}
+            phaseContexts={workbenchPhases} stationOptions={stationSuggestions} voiceProfiles={voiceProfiles} exportNaming={exportNaming}
             onOpen={onOpenLibrary} onApply={onApplyAudio} onNotice={tell}/></Suspense></div>}
         </div>
         <div className="sidebar-footer"><span className="status-dot"/>{IS_PAGES_BUILD ? "网页版" : "本地工作区"}<button onClick={() => setShowSources("guide")}><CircleHelp size={14}/>使用说明</button></div>
@@ -1222,7 +1275,7 @@ export default function App() {
         </div>
         {timelineActive && <TimelineEditor state={state} segments={segments} playbackSegments={playbackSegments}
           activeIndex={timelineFrame?.index ?? -1} playing={playing} cooldown={cooldown}
-          onCooldownChange={onCooldown} onChange={onEditTimeline} onSeek={onSeek}/>}
+          onCooldownChange={onCooldown} onChange={onEditTimeline} onSeek={onSeek} onExportAiAudio={onExportAiAudio}/>}
         {timelineActive && <Suspense fallback={<p role="status">正在载入分镜检查…</p>}>
           <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={onJump}/>
         </Suspense>}
@@ -1270,6 +1323,7 @@ export default function App() {
             timelineActive={timelineActive} exportSettings={exportSettings} setExportSettings={setExportSettings}
             duration={state.duration} onDuration={duration => update({duration})}/>
         </Suspense>
+        <ExportNamingEditor {...videoNaming} onChange={changeExportNaming} disabled={progress !== null}/>
         {timelineActive && <Suspense fallback={<p role="status">正在检查分镜…</p>}>
           <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={onJump} exporting busy={progress !== null}/>
         </Suspense>}
@@ -1293,6 +1347,8 @@ export default function App() {
           : !backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}
         {progress !== null && !voiceProgress && <div className="export-progress" role="progressbar" aria-label={exportStage} aria-valuenow={Math.round(progress*100)}><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}
         <div className="modal-actions">
+          {!voiceProgress && progress === null && <button className="text-button modal-action-start" type="button"
+            onClick={() => openAiAudioExport()}><AudioLines size={15} aria-hidden="true"/>仅导出 AI 音频</button>}
           {!voiceProgress && <button className="button secondary" onClick={() => {if (progress !== null) abortRef.current?.abort(); else setExportOpen(false);}}>
             {progress === null ? '返回' : '取消导出'}
           </button>}
@@ -1302,6 +1358,15 @@ export default function App() {
         </div>
       </section>
     </div>}
+    {aiAudioOpen && <AiAudioExportDialog state={state} segments={segments} initialScope={aiAudioInitialScope} cooldown={cooldown}
+        naming={exportNaming} onNamingChange={changeExportNaming} now={exportTimestamp}
+        voiceProfiles={voiceProfiles} voiceStatus={voiceStatus} panelRef={dialog}
+        onClose={() => { if (!aiAudioBusyRef.current) setAiAudioOpen(false); }}
+        onOpenVoiceSettings={openVoiceSettings}
+        onRefreshVoiceStatus={refreshVoiceStatus}
+        onVoiceStatusUpdate={setVoiceStatus}
+        onBusyChange={onBusyAiAudio}
+        onNotice={tell}/>}
     {showSources && <ReferenceLibrary preset={preset} panelRef={dialog} initialPage={showSources}
       onClose={() => setShowSources(false)} onSelect={id => { changePreset(id); setShowSources(false); }}/>}
   </div></LedColorPreviewProvider>;

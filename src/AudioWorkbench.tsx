@@ -6,7 +6,9 @@ import {
   ArrowDown, ArrowUp, AudioLines, Check, Copy, Download, FolderOpen, Headphones, ListMusic,
   LoaderCircle, MapPin, Music2, Play, Plus, Search, Trash2, Upload, X,
 } from 'lucide-react';
-import { LINES, PRESETS } from './data';
+import { getLine, LINES, PRESETS } from './data';
+import { saveBlob } from './download';
+import { formatExportFilename, type ExportNamingConfig } from './export-naming';
 import { IS_PAGES_BUILD } from './deployment';
 import { createAudioQueueItem, getAudioFallbackLanguage, importAudioFiles, inferAudioMetadata, removeAudioAsset, sortAudioAssets, type AudioAsset, type AudioAssetSort, type AudioLibraryState, type AudioMetadata, type AudioQueueContext, type AudioQueueItem } from './audio-library';
 import { AiGenerationStatus, type AiGenerationProgress } from './AiGenerationStatus';
@@ -20,6 +22,7 @@ import './audio-workbench.css';
 interface AudioWorkbenchProps {
   line: string;
   presetId: string;
+  exportNaming: ExportNamingConfig;
   context: AudioQueueContext;
   phaseContexts: Record<AudioQueueContext['phase'], AudioQueueContext>;
   stationOptions: readonly { zh: string }[];
@@ -89,12 +92,6 @@ function dateLabel(timestamp: number) { return Number.isFinite(timestamp) ? date
 function sizeLabel(bytes: number) { return bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : '音频操作失败，请重试。'; }
 function presetLabel(id: string) { const preset = PRESETS.find(item => item.id === id); return preset ? `${id} · ${preset.nicknames?.join(' / ') || preset.alias}` : id; }
-function downloadFile(file: File) {
-  const url = URL.createObjectURL(file), anchor = document.createElement('a');
-  anchor.href = url; anchor.download = file.name; anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
-
 function MetadataFields({ value, prefix, onChange }: { value: AudioMetadata; prefix: '批量' | '素材'; onChange: (value: AudioMetadata) => void }) {
   const set = (key: keyof AudioMetadata, text: string) => onChange({ ...value, [key]: text });
   return <div className="aw-metadata-grid">
@@ -233,7 +230,7 @@ function QueueRow({ rowId, item, asset, supplement, stationListId, status, index
   </div>;
 }
 
-export function AudioWorkbench({ line, presetId, context, phaseContexts, stationOptions, voiceProfiles = emptyProfiles, onOpen, onApply, onNotice, ref }: AudioWorkbenchProps) {
+export function AudioWorkbench({ line, presetId, exportNaming, context, phaseContexts, stationOptions, voiceProfiles = emptyProfiles, onOpen, onApply, onNotice, ref }: AudioWorkbenchProps) {
   const [open, setOpen] = useState(false);
   const [compactView, setCompactView] = useState<'assets' | 'queue'>('assets');
   const [batchExpanded, setBatchExpanded] = useState(false);
@@ -620,7 +617,15 @@ export function AudioWorkbench({ line, presetId, context, phaseContexts, station
       }
       if (action === 'preview') { setPreview({ url: URL.createObjectURL(file), name: phaseLabel(activePhase) }); setStatus('队列已合成，正在试听'); }
       else if (action === 'apply') { onApply(file, library, { missing, retryable }); setStatus('队列已应用到动画'); onNotice?.(missing[0] || '两组播报队列已应用，播放及导出将按当前阶段和站点选择音频。'); }
-      else { downloadFile(file); setStatus('队列 WAV 已生成并开始下载'); }
+      else {
+        const type = library.aiSupplement?.[compileContext.phase] ? '混合播报' : '播报队列';
+        saveBlob(file, formatExportFilename({
+          config: exportNaming, kind: 'audio', mode: 'scene', presetId, lineName: getLine(line).name,
+          station: compileContext.station, phase: compileContext.phase, direction: compileContext.terminal,
+          extension: 'wav', typeLabelOverride: type, audioTagOverride: type,
+        }));
+        setStatus('队列 WAV 已生成并开始下载');
+      }
     } catch (reason) { if (controller.signal.aborted) setStatus('已取消队列合成'); else { setError(errorMessage(reason)); setStatus('队列合成失败'); } }
     finally {
       controllerRef.current = null;

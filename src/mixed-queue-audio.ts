@@ -46,8 +46,11 @@ export async function queueStepTake(step: AiStep, { profiles, signal = new Abort
   const { speech, take } = step;
   if (take && !fresh) return take.blob;
   const profile = profiles[speech.language];
-  if (speech.clipId && !fresh) return prepareStationPronunciation(speech.clipId, speech.text, speech.clipPrefix, profile, signal);
-  const [result] = await prepareClonedPhrases([{ profile: profile!, text: speech.text, label: describeSpeech(speech) }], signal, onVoiceProgress, {fresh});
+  if (speech.clipId && !fresh) {
+    return prepareStationPronunciation(speech.clipId, speech.text, speech.clipPrefix, profile, signal, speech.parts);
+  }
+  const phrase = { profile: profile!, text: speech.text, parts: speech.parts, label: describeSpeech(speech) };
+  const [result] = await prepareClonedPhrases([phrase], signal, onVoiceProgress, { fresh });
   if (!result.file) throw new Error(result.error ?? 'AI 语音生成失败');
   return result.file;
 }
@@ -81,7 +84,7 @@ export async function prepareQueueAudioBatch(
       const reason = queueStepUnavailable(step, profiles);
       if (reason || take || speech.clipId) return { step, speech, label, request: -1, reason };
       const request = requested.length;
-      requested.push({ profile: profiles[speech.language]!, text: speech.text, label });
+      requested.push({ profile: profiles[speech.language]!, text: speech.text, parts: speech.parts, label });
       return { step, speech, label, request, reason: undefined };
     });
     return { ...plan, context, insertions };

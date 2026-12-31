@@ -7,7 +7,9 @@ export type QueueStep =
   | { type: 'ai'; id: string; item: AudioQueueItem; speech: QueueSpeechInsertion; take?: AudioAsset };
 
 export function queueTakeKey(context: AudioQueueContext, speech: QueueSpeechInsertion) {
-  return JSON.stringify([context.lineId ?? '', context.phase, context.station.trim(), speech.kind, speech.language, speech.text]);
+  // Preserve existing take keys while keeping split and single-pass readings independent.
+  return JSON.stringify([context.lineId ?? '', context.phase, context.station.trim(), speech.kind, speech.language, speech.text,
+    ...(speech.parts ?? [])]);
 }
 
 export function buildQueueSteps(library: AudioLibraryState, context: AudioQueueContext) {

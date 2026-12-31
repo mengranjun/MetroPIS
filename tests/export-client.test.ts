@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StudioState } from '../src/model';
 import { DEFAULT_STATE } from '../src/data';
+import { IS_PAGES_BUILD } from '../src/deployment';
 
 const render = vi.hoisted(() => vi.fn());
 const loadVideo = vi.hoisted(() => vi.fn());
@@ -14,6 +15,7 @@ vi.mock('../src/video', () => ({ createVideoSource: loadVideo }));
 import { exportVideo } from '../src/export';
 
 const state: StudioState = { ...DEFAULT_STATE, presetId: '06C02', duration: 0.01, sound: false, volume: 0.5, loop: false };
+const healthChecks = IS_PAGES_BUILD ? 0 : 1;
 let canvas: any;
 let track: any;
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -75,22 +77,34 @@ describe('browser export lifecycle', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('checks FFmpeg availability before opening a canvas stream', async () => {
+  it('requires FFmpeg only for the local MP4 export', async () => {
     fetchMock.mockReset().mockResolvedValue(new Response(JSON.stringify({ ok: true, ffmpeg: false })));
-    await expect(exportVideo({ state, scope: 'all', onProgress() {} })).rejects.toThrow(/FFmpeg/);
-    expect(canvas.captureStream).not.toHaveBeenCalled();
+    const exporting = exportVideo({ state, scope: 'all', onProgress() {} });
+    if (IS_PAGES_BUILD) {
+      await vi.advanceTimersByTimeAsync(3100);
+      expect((await exporting).type).toBe('video/webm');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } else {
+      await expect(exporting).rejects.toThrow(/FFmpeg/);
+      expect(canvas.captureStream).not.toHaveBeenCalled();
+    }
   });
 
-  it('records at least three seconds and uploads the recording as MP4', async () => {
+  it('records at least three seconds and returns the video in the selected build format', async () => {
     const progress = vi.fn();
     const exporting = exportVideo({ state, scope: 'tv', onProgress: progress });
     await vi.advanceTimersByTimeAsync(3100);
     const result = await exporting;
-    expect(result.type).toBe('video/mp4');
+    expect(result.type).toBe(IS_PAGES_BUILD ? 'video/webm' : 'video/mp4');
     expect(render.mock.calls[0][2]).toBe(0);
     expect(render.mock.calls.some((call) => call[2] >= 3)).toBe(true);
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/export');
-    expect(fetchMock.mock.calls[1][1].body).toBeInstanceOf(Blob);
+    if (IS_PAGES_BUILD) {
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await result.text()).toBe('recorded');
+    } else {
+      expect(fetchMock.mock.calls[1][0]).toBe('/api/export');
+      expect(fetchMock.mock.calls[1][1].body).toBeInstanceOf(Blob);
+    }
     expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.remove).toHaveBeenCalledOnce();
     expect(progress).toHaveBeenLastCalledWith(1, expect.any(String));
@@ -112,7 +126,8 @@ describe('browser export lifecycle', () => {
     await exporting;
     expect(canvas.captureStream).toHaveBeenCalledWith(60);
     expect(render.mock.calls.every(call => call[4]?.singlePass === true)).toBe(true);
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/export?fps=60&bitrate=24000000&duration=1.116667');
+    if (IS_PAGES_BUILD) expect(fetchMock).not.toHaveBeenCalled();
+    else expect(fetchMock.mock.calls[1][0]).toBe('/api/export?fps=60&bitrate=24000000&duration=1.116667');
   });
 
   it.each(['overdoor', 'gangway'] as const)('does not load any video for the %s screen', async (scope) => {
@@ -157,7 +172,7 @@ describe('browser export lifecycle', () => {
     loadVideo.mockRejectedValueOnce(new Error('视频无法读取'));
     await expect(exportVideo({ state, scope: 'tv', onProgress() {} })).rejects.toThrow(/视频/);
     expect(canvas.captureStream).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
   });
 
   it('releases the loaded video when silent playback cannot start', async () => {
@@ -166,7 +181,7 @@ describe('browser export lifecycle', () => {
     expect(disposeVideo).toHaveBeenCalledOnce();
     expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.remove).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
   });
 
   it('stops tracks and removes the canvas when cancelled during recording', async () => {
@@ -179,7 +194,7 @@ describe('browser export lifecycle', () => {
     expect(recorder?.state).toBe('inactive');
     expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.remove).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
     expect(disposeVideo).toHaveBeenCalledOnce();
   });
 
@@ -191,7 +206,7 @@ describe('browser export lifecycle', () => {
     await rejected;
     expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.remove).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
     expect(disposeVideo).toHaveBeenCalledOnce();
   });
 
@@ -204,7 +219,7 @@ describe('browser export lifecycle', () => {
     await rejected;
     expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.remove).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
   });
 
   it('does not start recording when the page becomes hidden while video is loading', async () => {
@@ -222,7 +237,7 @@ describe('browser export lifecycle', () => {
     expect(track.stop).toHaveBeenCalledOnce();
     expect(canvas.remove).toHaveBeenCalledOnce();
     expect(disposeVideo).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
   });
 
   it('caps long recordings at 120 seconds', async () => {
@@ -297,6 +312,6 @@ describe('browser export lifecycle', () => {
     expect(canvas.captureStream).not.toHaveBeenCalled();
     expect(canvas.remove).toHaveBeenCalledOnce();
     expect(disposeVideo).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(healthChecks);
   });
 });

@@ -3,13 +3,42 @@ import { DEFAULT_STATE, buildMessageParts, parseProject } from '../src/data';
 import { getAiSpeechRuns, getAiSpeechTexts } from '../src/ai-speech';
 import { getSceneAudioContext } from '../src/timeline-audio';
 import { createProjectPackage, readProjectPackage } from '../src/project-package';
-import { parsePronunciations, updatePronunciation } from '../src/station-pronunciation';
+import { parsePronunciations, splitRoadParts, updatePronunciation } from '../src/station-pronunciation';
 import type { StationPronunciation } from '../src/model';
 const clipId = '54ab30c6-3e1b-43b5-8986-9b325ad93145';
 const card: StationPronunciation = {line:'6',station:'世纪大道',readings:{
   'en-US':{text:'Century Avenue station',clipId,voiceName:'My English'},'zh-CN':{text:'世纪大到'}}};
 const state = {...DEFAULT_STATE,pronunciations:[card]};
 describe('station pronunciations',()=>{
+  test('splits Road at a word boundary or next to Han, omitting punctuation-only chunks', () => {
+    expect(splitRoadParts('申ROAD')).toEqual(['申', 'Road']);
+    expect(splitRoadParts('  金吉，road。  ')).toEqual(['金吉', 'Road']);
+    expect(splitRoadParts('Middle Huaihai rOaD (East)')).toEqual(['Middle Huaihai', 'Road', 'East']);
+    expect(splitRoadParts('甲Road乙 Road')).toEqual(['甲', 'Road', '乙', 'Road']);
+    for (const text of ['申', 'ROAD', 'Broadway', 'Roadside', 'Railroad', 'Éroad', 'Road2']) {
+      expect(splitRoadParts(text)).toEqual([text]);
+    }
+  });
+  test('split settings round-trip and affect only station placeholders, including the adopted fallback', async () => {
+    const reading = { text: '申 ROAD', splitRoad: true };
+    const make = (withClip: boolean) => ({ ...state, transferMode: 'off' as const,
+      aiSpeechTemplates: { [state.presetId]: { nextEn: 'Next station, {stationEn}.' } },
+      pronunciations: [{ ...card, readings: { 'en-US': withClip ? { ...reading, clipId } : reading } }],
+    });
+    for (const withClip of [false, true]) {
+      const scene = make(withClip);
+      const restored = parseProject(JSON.stringify(scene));
+      expect(restored.pronunciations).toEqual(scene.pronunciations);
+      expect(getAiSpeechRuns(restored)['en-US']).toEqual([
+        { text: 'Next station, ' }, { text: reading.text, parts: ['申', 'Road'], ...(withClip ? { clipId } : {}) }, { text: '.' },
+      ]);
+      expect(getAiSpeechTexts(restored)['en-US']).toBe('Next station, 申 ROAD.');
+      expect(getAiSpeechRuns({ ...restored, aiSpeechText: { nextEn: '申 ROAD' } })['en-US']).toEqual([{ text: '申 ROAD' }]);
+    }
+    const packed = await readProjectPackage(createProjectPackage({ state: make(false) }));
+    expect(packed.state.pronunciations).toEqual(make(false).pronunciations);
+    expect(() => parsePronunciations([{ ...card, readings: { 'en-US': { ...reading, splitRoad: 'yes' } } }])).toThrow('发音卡');
+  });
   test('keeps platform identities and interchange rules when substituting spoken names',()=>{
     const context = getSceneAudioContext(state);
     expect(context.station).toBe('世纪大道');

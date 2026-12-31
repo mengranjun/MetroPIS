@@ -74,6 +74,8 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
 
     await page.getByRole('tab', {name:'声音', exact:true}).click();
     await expect(page.getByLabel('自动播报引擎').getByRole('option', { name: /Qwen3-TTS/ })).toBeDisabled();
+    await page.getByText('站名发音卡', { exact: true }).click();
+    await expect(page.getByRole('button', { name: '生成并导出英文朗读名' })).toBeDisabled();
     await page.getByRole('button', {name:'打开音频工作台'}).click();
     const workbench = page.getByRole('dialog', {name:'音频素材与播报队列'});
     await expect(workbench.getByText('已保存到此浏览器', {exact:true})).toBeVisible();
@@ -93,7 +95,7 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     const downloadEvent = page.waitForEvent('download');
     await dialog.getByRole('button', {name:'生成 WebM', exact:true}).click();
     const download = await downloadEvent;
-    expect(download.suggestedFilename()).toMatch(/\.webm$/);
+    expect(download.suggestedFilename()).toBe('网页测试站-预备-视频-6号线.webm');
     const bytes = await readFile(await download.path());
     expect(bytes.subarray(0, 4).toString('hex')).toBe('1a45dfa3');
     const size = await page.evaluate(async encoded => {
@@ -136,7 +138,7 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
     const timelineDownload = page.waitForEvent('download');
     await dialog.getByRole('button', { name: '生成 WebM', exact: true }).click();
     const timeline = await timelineDownload;
-    expect(timeline.suggestedFilename()).toMatch(/连续报站.*\.webm$/);
+    expect(timeline.suggestedFilename()).toBe('连续报站-视频-6号线.webm');
     expect((await readFile(await timeline.path())).subarray(0, 4).toString('hex')).toBe('1a45dfa3');
 
     await page.addInitScript(() => {

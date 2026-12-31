@@ -5,6 +5,7 @@ import { loadPronunciationClip } from './pronunciation-clips';
 import { IS_PAGES_BUILD } from './deployment';
 import type { AiGenerationProgress } from './AiGenerationStatus';
 import type { StudioState } from './model';
+import { pronunciationRun, type PronunciationRun } from './station-pronunciation';
 import { getTimelineScene, type TimelineSegment } from './timeline';
 import type { VoiceLanguage, VoiceProfile, VoiceProfiles } from './voice-profiles';
 
@@ -21,9 +22,10 @@ const CACHE_BYTES = 64 * 1024 * 1024;
 const cache = new Map<string, VoiceClip>();
 let cacheBytes = 0;
 type VoiceClip = { file: File; seconds: number };
-type VoiceJob = { profile: VoiceProfile; text: string; gap: number; clipId?: string };
+type VoiceJob = PronunciationRun & { profile: VoiceProfile; gap: number; trimBefore?: boolean };
+type VoiceFragment = Pick<VoiceJob, 'gap' | 'trimBefore'> & { file: File };
 type VoicePlan = { key: string; jobs: VoiceJob[]; label: string };
-export type VoicePhrase = Pick<VoiceJob, 'profile' | 'text'> & { label: string };
+export type VoicePhrase = Pick<VoiceJob, 'profile' | 'text' | 'parts'> & { label: string };
 type VoicePhraseResult = { file: File | null; error?: string };
 type ReportGeneration = (progress: AiGenerationProgress) => void;
 type Timing = { length: number; seconds: number };
@@ -54,25 +56,94 @@ function encodeReference(file: File): Promise<string> {
   return encoded;
 }
 
-export async function readWavSeconds(file: Blob): Promise<number> {
+function inspectWav(view: DataView) {
   // PCM audio may contain extra RIFF chunks before the data chunk.
-  const view = new DataView(await file.arrayBuffer());
   const fourCC = (offset: number) => view.getUint32(offset, false);
   if (view.byteLength < 44 || fourCC(0) !== 0x52494646 || fourCC(8) !== 0x57415645) {
     throw new Error('AI 语音没有返回有效的 WAV 音频。');
   }
-  let byteRate = 0, dataSize = 0;
+  let byteRate = 0, dataSize = 0, dataStart = 0, monoPcm16 = false;
   for (let offset = 12; offset + 8 <= view.byteLength;) {
     const tag = fourCC(offset);
     const length = view.getUint32(offset + 4, true);
     const start = offset + 8;
     if (start + length > view.byteLength) break;
-    if (tag === 0x666d7420 && length >= 16) byteRate = view.getUint32(start + 8, true);
-    if (tag === 0x64617461) dataSize = length;
-    if (byteRate && dataSize) return dataSize / byteRate;
+    if (tag === 0x666d7420 && length >= 16) {
+      byteRate = view.getUint32(start + 8, true);
+      monoPcm16 = view.getUint16(start, true) === 1 && view.getUint16(start + 2, true) === 1 &&
+        view.getUint16(start + 14, true) === 16 && view.getUint32(start + 4, true) * 2 === byteRate;
+    }
+    if (tag === 0x64617461) {
+      dataStart = start;
+      dataSize = length;
+    }
+    if (byteRate && dataSize) return { byteRate, dataStart, dataSize, monoPcm16 };
     offset = start + length + (length % 2);
   }
   throw new Error('AI 语音返回了无法读取时长的 WAV 音频。');
+}
+
+export async function readWavSeconds(file: Blob): Promise<number> {
+  const { byteRate, dataSize } = inspectWav(new DataView(await file.arrayBuffer()));
+  return dataSize / byteRate;
+}
+
+/** Find a pause between two readings, excluding leading/trailing silence and short gaps within a name. */
+function firstReadingFrames(pcm: DataView, rate: number, syllables: number): number | null {
+  const block = Math.round(rate / 100);
+  const levels: number[] = [];
+  let peak = 0;
+  for (let offset = 0; offset + block * 2 <= pcm.byteLength; offset += block * 2) {
+    let energy = 0;
+    for (let i = 0; i < block; i++) energy += pcm.getInt16(offset + 2 * i, true) ** 2;
+    levels.push(Math.sqrt(energy / block));
+    peak = Math.max(peak, levels[levels.length - 1]);
+  }
+  const threshold = Math.max(32, peak * .04);
+  const voiced = levels.flatMap((level, i) => level > threshold ? [i] : []);
+  const first = voiced[0], last = voiced[voiced.length - 1];
+  let longest = 0, cut = 0;
+  for (let i = 1; i < voiced.length; i++) {
+    const gapStart = voiced[i - 1] + 1, gap = voiced[i] - gapStart;
+    if (gap < 14 || gap <= longest) continue;
+    const left = gapStart - first, right = last + 1 - voiced[i];
+    // A lone reading or two very different spans are unsafe to split.
+    if (Math.min(left, right) < Math.max(9 * syllables, .6 * Math.max(left, right))) continue;
+    longest = gap;
+    cut = gapStart + Math.min(20, Math.floor(gap / 2));
+  }
+  return cut ? cut * block : null;
+}
+
+async function finishStationTake(file: File, repeatedSyllables = 0): Promise<File | null> {
+  const buffer = await file.arrayBuffer();
+  const view = new DataView(buffer);
+  const { byteRate, dataStart, dataSize, monoPcm16 } = inspectWav(view);
+  const rate = byteRate / 2;
+  if (!monoPcm16 || dataSize % 2 || rate < 8000 || rate > 96000) return repeatedSyllables ? null : file;
+  const frames = repeatedSyllables
+    ? firstReadingFrames(new DataView(buffer, dataStart, dataSize), rate, repeatedSyllables)
+    : dataSize / 2;
+  if (!frames) return null;
+  const end = dataStart + frames * 2;
+  const sampleFromEnd = (i: number) => view.getInt16(end - 2 * (i + 1), true);
+
+  // Check the final 12 ms at -40 dBFS RMS, before adding any playback margin.
+  const window = Math.min(frames, Math.round(rate * .012));
+  let energy = 0;
+  for (let i = 0; i < window; i++) energy += sampleFromEnd(i) ** 2;
+  if (energy / window > (32768 * .01) ** 2) return null;
+
+  // Preserve natural decay in the selected take and count existing quiet frames towards the tail.
+  const target = Math.round(rate * .18);
+  let quiet = 0;
+  while (quiet < Math.min(target, frames) && Math.abs(sampleFromEnd(quiet)) <= 100) quiet++;
+  if (quiet === target && !repeatedSyllables) return file;
+  const padding = new Uint8Array((target - quiet) * 2);
+  const rest = new Uint8Array(buffer, dataStart + dataSize);
+  view.setUint32(4, end + padding.length + rest.length - 8, true);
+  view.setUint32(dataStart - 4, frames * 2 + padding.length, true);
+  return new File([new Uint8Array(buffer, 0, end), padding, rest], file.name, { type: file.type });
 }
 
 function remember(key: string, clip: VoiceClip): VoiceClip {
@@ -126,6 +197,21 @@ async function synthesize(text: string, profile: VoiceProfile, signal: AbortSign
   return new File([await response.blob()], `PIS-${profile.language}.wav`, { type: 'audio/wav' });
 }
 
+function planSpeechJobs(profile: VoiceProfile, run: PronunciationRun): VoiceJob[] {
+  if (run.clipId) return [{ ...run, profile, gap: 0 }];
+  const parts = run.parts;
+  if (parts) {
+    // Keep the same speaker and reference transcript. Only the target language changes.
+    return parts.map((text, index) => ({
+      profile: { ...profile, language: /\p{Script=Han}/u.test(text) ? 'zh-CN' : 'en-US' },
+      text, gap: 0,
+      // Preserve the pause after a terminal prefix, which ends in a comma.
+      trimBefore: index > 0 && (parts[index - 1] === 'Road' || (text === 'Road' && !/[,，]$/.test(parts[index - 1]))),
+    }));
+  }
+  return splitSpeechText(run.text).map((text, index) => ({ profile, text, gap: index ? .12 : 0 }));
+}
+
 function planScene(state: StudioState, profiles: VoiceProfiles, label = ''): VoicePlan | null {
   const runs = getAiSpeechRuns(state);
   const jobs: VoiceJob[] = [];
@@ -135,14 +221,14 @@ function planScene(state: StudioState, profiles: VoiceProfiles, label = ''): Voi
     const start = jobs.length;
     for (const part of runs[language]) {
       if (!part.clipId && runs[language].length > 1 && !/[\p{L}\p{N}]/u.test(part.text)) continue;
-      const chunks = part.clipId ? [part.text] : splitSpeechText(part.text);
-      for (const [index, text] of chunks.entries()) {
-        jobs.push({ profile, text, gap: start && start === jobs.length ? .35 : index ? .12 : 0, clipId: part.clipId });
-      }
+      const chunks = planSpeechJobs(profile, part);
+      if (start && start === jobs.length && chunks.length) chunks[0].gap = .35;
+      jobs.push(...chunks);
     }
   }
   if (!jobs.length) return null;
-  const key = JSON.stringify(jobs.map(({ profile, text, clipId, gap }) => [profile.id, profile.language, profile.updatedAt, text, clipId, gap]));
+  const key = JSON.stringify(jobs.map(({ profile, text, clipId, parts, gap, trimBefore }) =>
+    [profile.id, profile.language, profile.updatedAt, text, clipId, parts, gap, trimBefore]));
   return { key, jobs, label };
 }
 
@@ -193,7 +279,11 @@ function runSpeechJob(job: VoiceJob, signal: AbortSignal): Promise<File> {
   });
 }
 
-async function mixScene(files: { file: File; gap: number }[], signal: AbortSignal): Promise<VoiceClip> {
+function fragment(job: VoiceJob, file: File): VoiceFragment {
+  return { file, gap: job.gap, trimBefore: job.trimBefore };
+}
+
+async function mixScene(files: VoiceFragment[], signal: AbortSignal): Promise<VoiceClip> {
   signal.throwIfAborted();
   let file = files[0].file;
   if (files.length > 1) {
@@ -205,7 +295,8 @@ async function mixScene(files: { file: File; gap: number }[], signal: AbortSigna
     const queue: AudioQueueItem[] = assets.map((asset, index) => ({
       id: asset.id, assetId: asset.id, enabled: true, delayBefore: files[index].gap, volume: 1,
     }));
-    const combined = await renderAudioQueue(assets, queue, signal);
+    const trimBefore = new Set(files.flatMap((part, index) => part.trimBefore ? [index] : []));
+    const combined = await renderAudioQueue(assets, queue, signal, undefined, undefined, trimBefore);
     file = new File([combined], 'PIS-AI-双语播报.wav', { type: 'audio/wav' });
   }
   const seconds = await readWavSeconds(file);
@@ -214,22 +305,42 @@ async function mixScene(files: { file: File; gap: number }[], signal: AbortSigna
 }
 
 /** Fresh candidates do not replace any approved sample until the user selects one. */
-export async function generatePronunciationSample(text: string, profile: VoiceProfile, signal: AbortSignal) {
+export async function generatePronunciationSample(text: string, profile: VoiceProfile, signal: AbortSignal, splitRoad = false) {
   if (IS_PAGES_BUILD) throw new Error('生成新样本需要本地版 AI 语音服务。');
-  const file = await runSpeechJob({profile,text,gap:0},signal);
-  await readWavSeconds(file);
-  return file;
+  const jobs = planSpeechJobs(profile, pronunciationRun({ text, splitRoad }));
+  if (!jobs.length) throw new Error('请输入朗读名。');
+  if (jobs.length === 1 && profile.language === 'zh-CN' && /\p{Script=Han}/u.test(jobs[0].text)) {
+    // Give a standalone name a sentence ending without changing the saved reading or a Road join.
+    const job = jobs[0];
+    const sentence = /\p{Script=Han}$/u.test(job.text) ? job.text + '。' : job.text;
+    // Keep 路 away from the model's end-of-generation boundary. If there is no
+    // clear pause, discard the entire double take and synthesize the name once.
+    const repeat = /^[\p{Script=Han}\s]*路。$/u.test(sentence);
+    const syllables = repeat ? [...sentence.replace(/[。\s]/g, '')].length : 0;
+    const prompts = repeat ? [sentence.repeat(2), sentence] : [sentence, sentence.replace(/。$/, '……')];
+    for (const [index, prompt] of prompts.entries()) {
+      const raw = await runSpeechJob({ ...job, text: prompt }, signal);
+      const file = await finishStationTake(raw, index === 0 ? syllables : 0);
+      signal.throwIfAborted();
+      if (file) return file;
+    }
+    throw new Error('站名尾音可能被截断，已自动重试一次。请重新生成或换一段参考录音。');
+  }
+  const files = [];
+  for (const job of jobs) files.push(fragment(job, await runSpeechJob(job, signal)));
+  return (await mixScene(files, signal)).file;
 }
 
 export async function prepareStationPronunciation(clipId: string, text: string, prefix: string | undefined,
-  profile: VoiceProfile | undefined, signal: AbortSignal): Promise<File> {
+  profile: VoiceProfile | undefined, signal: AbortSignal, parts?: string[]): Promise<File> {
   signal.throwIfAborted();
   const file = await loadPronunciationClip(clipId);
   signal.throwIfAborted();
   if (file && !prefix) return file;
   if (!profile || IS_PAGES_BUILD) throw new Error(file ?
     '终点前缀需要本地版和对应语种的参考音色' : '本机缺少已采用的站名录音，请导入完整项目包或重新生成');
-  const [result] = await prepareClonedPhrases([{profile,text: file ? prefix! : text,label:'站名发音'}],signal);
+  const phrase = { profile, text: file ? prefix! : text, parts: file ? undefined : parts, label: '站名发音' };
+  const [result] = await prepareClonedPhrases([phrase], signal);
   if (!result.file) throw new Error(result.error || '站名语音生成失败。');
   return file ? (await mixScene([{file:result.file,gap:0},{file,gap:0}],signal)).file : result.file;
 }
@@ -246,7 +357,9 @@ async function runPlans(plans: Array<VoicePlan | null>, signal: AbortSignal, pro
   const jobs = [...pending.values()].flatMap(plan => plan.jobs);
   let completed = 0;
   for (const plan of pending.values()) {
-    const files: { file: File; gap: number }[] = [];
+    const files: VoiceFragment[] = [];
+    const hasAdoptedClip = plan.jobs.some(item => item.clipId);
+    let missingClip = false;
     for (const job of plan.jobs) {
       signal.throwIfAborted();
       const language = job.profile.language === 'zh-CN' ? '中文' : '英语';
@@ -254,18 +367,22 @@ async function runPlans(plans: Array<VoicePlan | null>, signal: AbortSignal, pro
         estimatedSeconds: estimateRemaining(jobs.slice(completed)) });
       let file = job.clipId ? await loadPronunciationClip(job.clipId) : undefined;
       if (!file) {
+        if (job.clipId) missingClip = true;
         // When adopting another station take, the unchanged fragments around it stay usable.
-        if (plan.jobs.some(item => item.clipId)) {
-          const [clip] = await prepareClonedPhrases([{ profile:job.profile,text:job.text,label:plan.label }],signal);
+        if (hasAdoptedClip) {
+          const phrase = { profile: job.profile, text: job.text, parts: job.parts, label: plan.label };
+          const [clip] = await prepareClonedPhrases([phrase], signal);
           if (!clip.file) throw new Error(clip.error || 'AI 语音生成失败。');
           file = clip.file;
         } else file = await runSpeechJob(job, signal);
       }
-      files.push({ file, gap: job.gap });
+      files.push(fragment(job, file));
       completed++;
     }
     progress?.({ label: `${plan.label}正在整理音轨`, completed, total: jobs.length });
-    results.set(plan.key, remember(plan.key, await mixScene(files, signal)));
+    // A later project import can restore the adopted recording under this same ID.
+    const clip = await mixScene(files, signal);
+    results.set(plan.key, missingClip ? clip : remember(plan.key, clip));
   }
   return plans.map(plan => plan ? results.get(plan.key) ?? null : null);
 }
@@ -276,17 +393,18 @@ export async function prepareClonedPhrases(
   { fresh = false }: { fresh?: boolean } = {},
 ): Promise<VoicePhraseResult[]> {
   signal.throwIfAborted();
-  const keys = phrases.map(({ profile, text }) => JSON.stringify(['phrase', profile.id, profile.language, profile.updatedAt, text.trim()]));
+  const keys = phrases.map(({ profile, text, parts }) =>
+    JSON.stringify(['phrase', profile.id, profile.language, profile.updatedAt, text.trim(), parts]));
   const results = new Map<string, VoicePhraseResult>();
   const pending = new Map<string, VoicePlan>();
-  for (const [index, { profile, text, label }] of phrases.entries()) {
+  for (const [index, { profile, text, parts, label }] of phrases.entries()) {
     const key = keys[index];
     if (results.has(key) || pending.has(key)) continue;
     const cached = fresh ? undefined : cache.get(key);
     if (cached) {
       results.set(key, { file: remember(key, cached).file });
     } else {
-      const jobs = splitSpeechText(text).map((chunk, chunkIndex) => ({ profile, text: chunk, gap: chunkIndex > 0 ? .12 : 0 }));
+      const jobs = planSpeechJobs(profile, { text, parts });
       if (jobs.length) pending.set(key, { key, jobs, label });
       else results.set(key, { file: null, error: '朗读文本为空' });
     }
@@ -309,7 +427,7 @@ export async function prepareClonedPhrases(
       results.set(key, { file: null, error: unavailable });
       continue;
     }
-    const files: { file: File; gap: number }[] = [];
+    const files: VoiceFragment[] = [];
     try {
       for (const job of plan.jobs) {
         signal.throwIfAborted();
@@ -317,7 +435,7 @@ export async function prepareClonedPhrases(
           estimatedSeconds: estimateRemaining(remaining) });
         remaining.shift();
         completed++;
-        files.push({ file: await runSpeechJob(job, signal), gap: job.gap });
+        files.push(fragment(job, await runSpeechJob(job, signal)));
       }
       const clip = await mixScene(files, signal);
       // A new audition is a candidate until the editor explicitly adopts it.

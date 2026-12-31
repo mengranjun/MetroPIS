@@ -1,6 +1,7 @@
 /** 校验队列条件、替代语音语种、请求取消和兼容行为。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from '../src/audio-library';
+import { IS_PAGES_BUILD } from '../src/deployment';
 import type { AudioAsset, AudioQueueContext, AudioQueueItem } from '../src/audio-library';
 
 const scene: AudioQueueContext = {
@@ -30,10 +31,11 @@ describe('phase and station queue selection', () => {
     expect(engine.resolveAudioQueue(queue, { ...scene, station: ' 世纪大道 ' }).map(entry => entry.id)).toEqual(['global', 'blank', 'same']);
   });
 
-  it('retains a mismatched speak item and treats terminalTag as an inert label', () => {
+  it('keeps mismatched speak items only when system speech is available and treats terminalTag as an inert label', () => {
     const queue = [item('tag', { terminalTag: true }), item('plain', { terminalTag: false }),
       item('speak', { station: '陆家嘴', mismatch: 'speak', terminalTag: true }), item('skip', { station: '陆家嘴', mismatch: 'skip' })];
-    expect(engine.resolveAudioQueue(queue, scene).map(entry => entry.id)).toEqual(['tag', 'plain', 'speak']);
+    expect(engine.resolveAudioQueue(queue, scene).map(entry => entry.id))
+      .toEqual(IS_PAGES_BUILD ? ['tag', 'plain'] : ['tag', 'plain', 'speak']);
   });
 
   it('does not mutate the source queue or default legacy fields in place', () => {
@@ -93,7 +95,14 @@ describe('speech request lifecycle', () => {
   };
   const speechItem = item('recorded', { station: '陆家嘴', mismatch: 'speak' });
 
-  it('aborts the pending speech HTTP request and closes its decoder when cancelled', async () => {
+  it.runIf(IS_PAGES_BUILD)('does not open a decoder or send a speech request for a mismatched recording on Pages', async () => {
+    const waiting = installWaitingSpeech();
+    await expect(engine.renderAudioQueue([asset], [speechItem], undefined, undefined, scene)).rejects.toThrow(/启用至少一个音频片段/);
+    expect(waiting.requestSignal()).toBeUndefined();
+    expect(waiting.contexts).toHaveLength(0);
+  });
+
+  it.skipIf(IS_PAGES_BUILD)('aborts the pending speech HTTP request and closes its decoder when cancelled', async () => {
     const waiting = installWaitingSpeech(), controller = new AbortController();
     const rendering = engine.renderAudioQueue([asset], [speechItem], controller.signal, undefined, scene);
     const assertion = expect(rendering).rejects.toMatchObject({ name: 'AbortError' });
@@ -103,7 +112,7 @@ describe('speech request lifecycle', () => {
     expect(waiting.contexts.every(context => context.state === 'closed')).toBe(true);
   });
 
-  it('times out stalled speech HTTP requests without falling back to the wrong station recording', async () => {
+  it.skipIf(IS_PAGES_BUILD)('times out stalled speech HTTP requests without falling back to the wrong station recording', async () => {
     vi.useFakeTimers();
     const waiting = installWaitingSpeech();
     const rendering = engine.renderAudioQueue([asset], [speechItem], undefined, undefined, scene);

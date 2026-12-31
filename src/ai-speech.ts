@@ -1,7 +1,7 @@
 import { buildMessageParts, getPreset, getTerminalEnglish, type SpokenNames } from './data';
 import type { PronunciationReading, StudioState } from './model';
 import type { VoiceLanguage } from './voice-profiles';
-import { resolvePronunciation } from './station-pronunciation';
+import { pronunciationRun, resolvePronunciation, type PronunciationRun } from './station-pronunciation';
 
 export function getScenePronunciation(state: StudioState) {
   if (!state.pronunciations?.length) return;
@@ -47,13 +47,14 @@ function spokenNames(state: StudioState, render: (r: PronunciationReading) => st
   return names;
 }
 
-export function getAiSpeechRuns(state: StudioState): Record<VoiceLanguage, { text: string; clipId?: string }[]> {
-  const markers = new Map<string, {text:string; clipId: string}>();
+export function getAiSpeechRuns(state: StudioState): Record<VoiceLanguage, PronunciationRun[]> {
+  const markers = new Map<string, PronunciationRun>();
   const names = spokenNames(state, reading => {
-    if (!reading.clipId) return reading.text;
+    const run = pronunciationRun(reading);
+    if (!run.clipId && !run.parts) return reading.text;
     // Private markers only exist while rendering this template, so literal custom text remains verbatim.
     const marker = '\uE000' + crypto.randomUUID() + '\uE001';
-    markers.set(marker, {text:reading.text,clipId:reading.clipId});
+    markers.set(marker, run);
     return marker;
   });
   const text = renderSpeech(state, names);

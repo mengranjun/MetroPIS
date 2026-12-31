@@ -107,6 +107,8 @@ test('focused preview and MP4 use the native height of the borrowed 09A02 hardwa
   await expect(page.getByRole('dialog').locator('canvas')).toHaveAttribute('height', '216');
   await page.getByRole('button', { name:'导出此屏幕', exact:true }).click();
   await page.getByLabel('导出时长模式').selectOption('custom');
+  await page.getByText('自定义导出命名', { exact: true }).click();
+  await page.getByLabel('导出命名方案').selectOption('station-phase-preset-type');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name:'生成 MP4', exact:true }).click();
   const file = await download;

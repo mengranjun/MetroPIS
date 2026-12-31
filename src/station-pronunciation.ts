@@ -9,6 +9,38 @@ export const MAX_STATION_CARDS = 4096;
 export const validClipId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 
+/** Han characters can touch Road directly, but a Latin word such as Broadway stays intact. */
+export function splitRoadParts(text: string): string[] {
+  const parts: string[] = [];
+  function addName(name: string) {
+    const spoken = name.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+    if (/[\p{L}\p{N}]/u.test(spoken)) parts.push(spoken);
+  }
+  let offset = 0;
+  for (const word of text.matchAll(/[\p{Script=Latin}\p{M}\p{N}_]+/gu)) {
+    if (word[0].toLowerCase() !== 'road') continue;
+    addName(text.slice(offset, word.index));
+    parts.push('Road');
+    offset = word.index + word[0].length;
+  }
+  if (!offset) return [text];
+  addName(text.slice(offset));
+  return parts.length > 1 ? parts : [text];
+}
+
+export type PronunciationRun = { text: string; clipId?: string; parts?: string[] };
+
+/** Keep the full text for display and the split plan for synthesis if an adopted clip is missing. */
+export function pronunciationRun(reading: PronunciationReading, prefix = ''): PronunciationRun {
+  const run: PronunciationRun = { text: prefix + reading.text };
+  if (reading.clipId) run.clipId = reading.clipId;
+  if (reading.splitRoad) {
+    const parts = splitRoadParts(reading.text);
+    if (parts.length > 1) run.parts = prefix ? [prefix.trim(), ...parts] : parts;
+  }
+  return run;
+}
+
 export function parsePronunciations(input: unknown): StationPronunciation[] {
   const invalid = () => new Error('项目中的站名发音卡无效。');
   if (!Array.isArray(input) || input.length > MAX_STATION_CARDS) throw invalid();
@@ -25,9 +57,11 @@ export function parsePronunciations(input: unknown): StationPronunciation[] {
       const r = value.readings[language];
       if (r === undefined) continue;
       if (!r || typeof r.text !== 'string' || !r.text.trim() || r.text.length > MAX_PRONUNCIATION_TEXT ||
+        (r.splitRoad !== undefined && typeof r.splitRoad !== 'boolean') ||
         (r.clipId !== undefined && !validClipId(r.clipId)) ||
         (r.voiceName !== undefined && (typeof r.voiceName !== 'string' || r.voiceName.length > 160))) throw invalid();
-      readings[language] = { text: r.text.trim(), ...(r.clipId ? { clipId: r.clipId, voiceName: r.voiceName } : {}) };
+      readings[language] = { text: r.text.trim(), ...(r.splitRoad !== undefined ? { splitRoad: r.splitRoad } : {}),
+        ...(r.clipId ? { clipId: r.clipId, voiceName: r.voiceName } : {}) };
     }
     if (!Object.keys(readings).length) throw invalid();
     return { line: value.line, station, readings };
