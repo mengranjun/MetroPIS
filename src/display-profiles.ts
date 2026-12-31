@@ -14,7 +14,7 @@ export interface DisplayProfile {
 export const DISPLAY_PROFILES: Record<string, DisplayProfile> = {
   '06C02': { ledProfile: 'classic', defaultArrowPosition: 'right', description: '贯通道采用黄色细笔画单行点阵，绿色开门箭头向下，到站时闪烁。' },
   '06C03': { ledProfile: 'classic', defaultArrowPosition: 'right', description: '贯通道采用黄色细笔画单行点阵，绿色开门箭头向下，到站时闪烁。' },
-  '09A02': { ledProfile: 'large-dual', defaultArrowPosition: 'left', description: '琥珀色双行点阵参考实拍，共约 24 行，中文占 16 行，英文占 7 行，间隔 1 行。两端为绿色水平箭头预留空间，箭头朝外。到站时中文停留，英文滚动。列数和字库为近似模拟。' },
+  '09A02': { ledProfile: 'large-dual', defaultArrowPosition: 'left', description: '琥珀色双行点阵参考实拍，共约 24 行，中文占 16 行，英文占 7 行，间隔 1 行。绿色箭头朝外，箭尖距边缘两列，滚动文字紧邻箭尾。到站时中文停留，英文滚动。列数和字库为近似模拟。' },
   '01A06': { ledProfile: 'modern-single', backToBackDisplay: 'unverified', description: '模拟样式为黑玻璃后的红色单行衬线点阵，水平开门箭头同为红色。' },
   '01A07': { ledProfile: 'modern-single', backToBackDisplay: 'unverified', description: '模拟样式为黑玻璃后的红色单行衬线点阵。' },
   '02A05': { ledProfile: 'modern-single', backToBackDisplay: 'unverified', description: '模拟样式为黑玻璃后的红色单行衬线点阵。' },
@@ -40,6 +40,10 @@ export function sharedGangwayPanel(preset: TrainPreset): GangwayPanel | undefine
   if (preset.gangwayDisplay === 'none' || preset.ledProfile) return undefined;
   if (insetPanels.has(preset.id)) return 'inset';
   return blackPanels.has(preset.id) ? 'black' : 'glass';
+}
+
+export function hasNativeDualLed(preset: TrainPreset) {
+  return preset.ledProfile === 'large-dual' || preset.ledProfile === 'modern-dual';
 }
 
 export function hasHorizontalArrow(preset: TrainPreset) {

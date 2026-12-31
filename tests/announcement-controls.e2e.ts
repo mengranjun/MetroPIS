@@ -81,7 +81,7 @@ test('动画页直接提供箭头选色、可关闭的停顿和试用细字', as
   await expect(thin).toHaveCount(0);
 });
 
-test('06C02 与 06C03 的中文点阵变细，英文和其他屏幕的字形仍按原样绘制', async ({ page }) => {
+test('6 号线连接处的中文点阵可变细，英文和背靠背屏的字形仍按原样绘制', async ({ page }) => {
   await page.goto('/');
   const comparisons = await page.evaluate(async () => {
     const {DEFAULT_STATE} = await import('/src/data.ts');
@@ -117,8 +117,8 @@ test('06C02 与 06C03 的中文点阵变细，英文和其他屏幕的字形仍�
   for (const result of comparisons) {
     expect(result.english, result.presetId).toBe(true);
     expect(result.back, result.presetId).toBe(true);
-    if (result.presetId === '06C04') expect(result.identical).toBe(true);
-    else {
+    expect(result.identical).toBe(false);
+    if (result.presetId !== '06C04') {
       expect(result.thinned).toBeGreaterThan(100);
       expect(result.thinned).toBeLessThan(result.original * .9);
     }

@@ -57,14 +57,14 @@ describe('老老八 LED 报站', () => {
     const viewport = 100;
     const speed = 50;
     const widths: Record<string,number> = {'终点站':40, '这是一个较长的下一站名字':140, 'Next station.':60};
-    const layout = layoutLegacyLedSequence(stages, stage => widths[stage.text], viewport, speed, 1, .5);
-    expect(layout.duration).toBeCloseTo(12.5);
-    expect(getLegacyLedPlacement(layout, .3, viewport)).toBeUndefined();
+    const layout = layoutLegacyLedSequence(stages, stage => widths[stage.text], viewport, speed, viewport, .5);
+    expect(layout.duration).toBeCloseTo(11.5);
+    expect(getLegacyLedPlacement(layout, 0, viewport)?.x).toBe(30);
     expect(getLegacyLedPlacement(layout, 1.1, viewport)?.x).toBe(30);
-    expect(getLegacyLedPlacement(layout, 3.4, viewport)?.x).toBe(30);
-    expect(getLegacyLedPlacement(layout, 3.7, viewport)).toBeUndefined();
-    expect(getLegacyLedPlacement(layout, 4.5, viewport)?.x).toBe(75);
-    expect(getLegacyLedPlacement(layout, 9.8, viewport)?.x).toBeCloseTo(75);
+    expect(getLegacyLedPlacement(layout, 2.4, viewport)?.x).toBe(30);
+    expect(getLegacyLedPlacement(layout, 2.7, viewport)).toBeUndefined();
+    expect(getLegacyLedPlacement(layout, 3.5, viewport)?.x).toBe(75);
+    expect(getLegacyLedPlacement(layout, 8.8, viewport)?.x).toBeCloseTo(75);
     expect(getLegacyLedPlacement(layout, layout.repeat + 1.1, viewport)?.text).toBe('终点站');
     expect(getLegacyLedPlacement(layout, layout.repeat + 1.1, viewport, true)).toBeUndefined();
   });
@@ -88,7 +88,7 @@ describe('老老八 LED 报站', () => {
     const durations = {terminal:3, next:2, arrival:4, transfer:1, maglev:5, exit:6, english:8} as const;
     const stages = Object.keys(durations).map(kind => ({kind, text:kind})) as LegacyLedStage[];
     const viewport = 100;
-    const layout = layoutLegacyLedSequence(stages, stage => stage.kind === 'exit' ? 140 : 60, viewport, 60, 1, .5, durations);
+    const layout = layoutLegacyLedSequence(stages, stage => stage.kind === 'exit' ? 140 : 60, viewport, 60, viewport, .5, durations);
     for (const stage of layout.timeline) {
       expect(stage.end - stage.start).toBeCloseTo(durations[stage.kind]);
       const halfway = (stage.start + stage.end) / 2;
@@ -97,7 +97,18 @@ describe('老老八 LED 报站', () => {
       expect(getLegacyLedPlacement(layout, stage.start, viewport)?.x).toBe(viewport);
       expect(getLegacyLedPlacement(layout, stage.end - .001, viewport)?.x).toBeCloseTo(-stage.width, 1);
     }
-    expect(layout.duration).toBeCloseTo(33);
-    expect(layout.repeat).toBeCloseTo(33.5);
+    expect(layout.duration).toBeCloseTo(32);
+    expect(layout.repeat).toBeCloseTo(32.5);
+  });
+
+  it('starts a moving first stage immediately, honoring its offset and any custom duration', () => {
+    const stages: LegacyLedStage[] = [{kind:'english', text:'Next station.'}];
+    const layout = layoutLegacyLedSequence(stages, () => 60, 100, 50, 50, 0);
+    expect(getLegacyLedPlacement(layout, 0, 100)?.x).toBe(50);
+    expect(getLegacyLedPlacement(layout, .2, 100)?.x).toBe(40);
+    expect(layout.duration).toBeCloseTo(2.2);
+    const blank = layoutLegacyLedSequence(stages, () => 60, 100, 50, 100, 0, {english:4});
+    expect(getLegacyLedPlacement(blank, .5, 100)?.x).toBe(80);
+    expect(getLegacyLedPlacement(blank, 4.5, 100)?.x).toBe(80);
   });
 });

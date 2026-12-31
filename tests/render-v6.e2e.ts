@@ -137,7 +137,7 @@ test('09A02 English keeps recognizable five-by-seven letters and empty columns b
     renderScreen(canvas, { ...DEFAULT_STATE, presetId: '09A02', phase: 'arriving', arrowPosition: 'hidden', speed: 0,
       terminalArrivalMode: 'on', terminalArrivalZh: '世纪大道到了。', terminalArrivalEn: "We'a.:" }, 0, 'gangway');
     const matrix = Array.from({ length: 7 }, (_, row) => Array.from({ length: 42 }, (_, col) => {
-      const p = ctx.getImageData(Math.floor(48 + (26 + col + .5) * 7), Math.floor(24 + (17 + row + .5) * 7), 1, 1).data;
+      const p = ctx.getImageData(Math.floor(48 + (15 + col + .5) * 7), Math.floor(24 + (17 + row + .5) * 7), 1, 1).data;
       return p[0] > 180 && p[1] > 130 ? '1' : '0';
     }).join(''));
     const glyph = (start: number) => matrix.map(row => row.slice(start, start + 5));

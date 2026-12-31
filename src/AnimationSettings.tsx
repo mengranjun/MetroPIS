@@ -12,6 +12,7 @@ import {
 } from './data';
 import {
   ARROW_DIMENSION_LIMITS,
+  LED_LEVEL,
   LED_WIDTHS,
   LEGACY_LED_LIMITS,
   LEGACY_STAGE_LABELS,
@@ -20,6 +21,7 @@ import {
   type StudioState,
 } from './model';
 import { getLedArrowDefaults, getLedTextColor } from './renderer';
+import { hasNativeDualLed } from './display-profiles';
 import { getLegacyLedGaps } from './led-sequence';
 import { getMarqueePause } from './marquee';
 import { LedColorInput } from './LedColorInput';
@@ -31,6 +33,39 @@ const arrowDimensionLabels: Record<ArrowDimension, string> = {
   arrowHeadLength: '箭头三角形高度',
   arrowHeadWidth: '箭头三角形底边',
 };
+
+function PercentSlider({ label, value, max, initial, onChange }: {
+  label: string; value: number; max: number; initial: number; onChange: (value: number) => void;
+}) {
+  return (
+    <div className="percent-control">
+      <div className="led-size-heading">
+        <span className="field-label">{label} · <output>{value}%</output></span>
+        <button type="button" className="text-button" aria-label={`重置${label}`}
+          disabled={value === initial} onClick={() => onChange(initial)}>恢复默认</button>
+      </div>
+      <input type="range" aria-label={label} aria-valuetext={`${value}%`} min={0} max={max} step={1}
+        value={value} onChange={event => onChange(event.currentTarget.valueAsNumber)} />
+    </div>
+  );
+}
+
+function LightControls({ target, state, update }: {
+  target: 'ledText' | 'arrow'; state: StudioState; update: (patch: Partial<StudioState>) => void;
+}) {
+  const label = target === 'ledText' ? 'LED 文字' : '箭头';
+  const brightness = `${target}Brightness` as const;
+  const contrast = `${target}Contrast` as const;
+  return (
+    <>
+      <PercentSlider label={label + '亮度'} value={state[brightness] ?? LED_LEVEL.default}
+        max={LED_LEVEL.max} initial={LED_LEVEL.default} onChange={value => update({ [brightness]: value })} />
+      <PercentSlider label={label + '对比度'} value={state[contrast] ?? LED_LEVEL.default}
+        max={LED_LEVEL.max} initial={LED_LEVEL.default} onChange={value => update({ [contrast]: value })} />
+    </>
+  );
+}
+
 function LedFontSize({ value, onChange }: { value: number; onChange: (value: number) => void }) {
   const min = 60,
     max = 160,
@@ -116,7 +151,12 @@ export const AnimationSettings = memo(function AnimationSettings({
   const line = getLine(preset.line);
   const update = (patch: Partial<StudioState>) => setState((s) => ({ ...s, ...patch }));
   const displayPreset = getDisplayPreset(state);
+  const nativeDual = hasNativeDualLed(displayPreset);
+  const thinLabel = nativeDual ? '中文细字' : '中文细字（试用版）';
   const arrowDefaults = getLedArrowDefaults(state);
+  const customArrow = state.arrowColor || (state.arrowBrightness ?? LED_LEVEL.default) !== LED_LEVEL.default
+    || (state.arrowContrast ?? LED_LEVEL.default) !== LED_LEVEL.default
+    || (Object.keys(arrowDimensionLabels) as ArrowDimension[]).some(key => state[key] !== undefined);
   const ledTextColor = getLedTextColor(state, displayPreset.gangwayDisplay === 'none' ? 'backToBack' : 'gangway');
   const legacyGaps = getLegacyLedGaps(state);
   const marqueePause = getMarqueePause(state);
@@ -225,7 +265,9 @@ export const AnimationSettings = memo(function AnimationSettings({
         <RotateCcw size={13} />
         恢复三屏速度为 354 px/s
       </button>
-      <Field label="滚动开始位置" hint="空白开始时，每轮文字在右侧屏外等待 1 秒；音频从第 0 秒开始。">
+      <Field label="滚动开始位置" hint={state.scrollStart === 'blank'
+        ? '首帧留空，文字立即从右侧屏外滚入。音频从第 0 秒开始。'
+        : '拖动滑块可预览首字在各屏滚动区内的起点。静止文字保持原位。'}>
         <select
           aria-label="滚动开始位置"
           value={state.scrollStart ?? 'text'}
@@ -238,6 +280,16 @@ export const AnimationSettings = memo(function AnimationSettings({
           <option value="blank">空白开始</option>
         </select>
       </Field>
+      {state.scrollStart !== 'blank' && (
+        <div className="scroll-entry">
+          <PercentSlider label="文字起始位置" value={state.scrollStartPercent ?? 0} max={100} initial={0}
+            onChange={scrollStartPercent => {
+              update({ scrollStartPercent });
+              seek(0);
+            }} />
+          <div className="range-ends"><span>左端</span><span>中间</span><span>右端</span></div>
+        </div>
+      )}
       <details className="advanced-panel display-options">
         <summary>屏幕宽度</summary>
         <p className="inline-note">宽度包含外框，按 2 px 调整。刷新后恢复默认；手动保存项目会记录宽度。</p>
@@ -431,20 +483,20 @@ export const AnimationSettings = memo(function AnimationSettings({
         </select>
       </Field>
       <LedFontSize value={state.fontScale} onChange={(fontScale) => update({ fontScale })} />
-      {isLegacyLine6(displayPreset.id) && (
+      {(nativeDual || isLegacyLine6(displayPreset.id)) && (
         <div className="setting-row">
           <span>
-            中文细字（试用版）<small>字顶、字底对齐到中文区上下各第 2 排。LED 文字大小可调字宽。</small>
+            {thinLabel}<small>{nativeDual ? '连接处上排使用细笔画点阵，可用上方的滑块调整大小。' : '字顶、字底对齐到中文区上下各第 2 排。LED 文字大小可调字宽。'}</small>
           </span>
           <Toggle
             checked={state.thinChineseLed === true}
-            label="中文细字（试用版）"
+            label={thinLabel}
             onChange={() => update({ thinChineseLed: !state.thinChineseLed })}
           />
         </div>
       )}
       <div className="display-options">
-        <Field label="LED 文字颜色" hint="选色后，连接处和背靠背屏的中英文会一起换色。">
+        <Field label="LED 文字颜色" hint="同时调整连接处和背靠背屏的中英文。调亮灯点可保留原色，效果会随视频导出。">
           <LedColorInput
             label="LED 文字颜色"
             field="ledTextColor"
@@ -452,6 +504,7 @@ export const AnimationSettings = memo(function AnimationSettings({
             onCommit={(ledTextColor) => update({ ledTextColor })}
           />
         </Field>
+        <LightControls target="ledText" state={state} update={update} />
         {state.ledTextColor ? (
           <button className="text-button" onClick={() => update({ ledTextColor: undefined })}>
             <RotateCcw size={13} />
@@ -467,8 +520,20 @@ export const AnimationSettings = memo(function AnimationSettings({
       <div id="setting-arrows" className="section-title" tabIndex={-1}>
         <Signpost size={17} aria-hidden="true" />
         <h3>开门箭头</h3>
+        {customArrow && (
+          <button className="text-button" type="button" onClick={() => update({
+            arrowColor: undefined, arrowShaftLength: undefined, arrowShaftThickness: undefined,
+            arrowHeadLength: undefined, arrowHeadWidth: undefined,
+            arrowBrightness: LED_LEVEL.default, arrowContrast: LED_LEVEL.default,
+          })}>
+            <RotateCcw size={13} />
+            恢复车型默认箭头
+          </button>
+        )}
       </div>
-      <Field label="开门箭头位置" hint="选择“无”时文字使用整行。其他位置均在两端预留箭头空间。">
+      <Field label="开门箭头位置" hint={nativeDual
+        ? '滚动文字紧邻箭尾。隐藏时保留两侧箭头位置，选“无”可用整行。'
+        : '选择“无”时文字使用整行。其他位置均在两端预留箭头空间。'}>
         <select
           aria-label="开门箭头位置"
           value={state.arrowPosition}
@@ -481,14 +546,17 @@ export const AnimationSettings = memo(function AnimationSettings({
           <option value="none">无（文字占满全宽）</option>
         </select>
       </Field>
-      <Field label="箭头颜色" hint="将箭头显示方式设为常亮即可即时查看选色。">
-        <LedColorInput
-          label="箭头颜色"
-          field="arrowColor"
-          value={state.arrowColor || arrowDefaults.arrowColor}
-          onCommit={(arrowColor) => update({ arrowColor })}
-        />
-      </Field>
+      <div className="display-options">
+        <Field label="箭头颜色" hint="将箭头显示方式设为“常亮”，即可预览调整效果。">
+          <LedColorInput
+            label="箭头颜色"
+            field="arrowColor"
+            value={state.arrowColor || arrowDefaults.arrowColor}
+            onCommit={(arrowColor) => update({ arrowColor })}
+          />
+        </Field>
+        <LightControls target="arrow" state={state} update={update} />
+      </div>
       <details className="advanced-panel display-options">
         <summary>箭头外观</summary>
         <div className="arrow-dimensions">
@@ -505,22 +573,7 @@ export const AnimationSettings = memo(function AnimationSettings({
             </Field>
           ))}
         </div>
-        <p className="inline-note">箭杆粗细最多等于三角形底边。向下箭头超过点阵高度时，箭杆和三角形会按比例缩短。</p>
-        <button
-          className="text-button"
-          onClick={() =>
-            update({
-              arrowColor: undefined,
-              arrowShaftLength: undefined,
-              arrowShaftThickness: undefined,
-              arrowHeadLength: undefined,
-              arrowHeadWidth: undefined,
-            })
-          }
-        >
-          <RotateCcw size={13} />
-          恢复车型默认箭头
-        </button>
+        <p className="inline-note">底边最多 {ARROW_DIMENSION_LIMITS.arrowHeadWidth} 点，实际宽度受点阵行数或可用空间限制。箭杆粗细最多等于底边。向下箭头过长时会按比例缩短。</p>
       </details>
       <Field label="箭头显示方式" hint="常亮、闪烁和关闭均独立于报站阶段；隐藏位置优先隐藏箭头。">
         <select

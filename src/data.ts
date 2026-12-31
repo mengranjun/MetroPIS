@@ -1,6 +1,6 @@
 /** Train presets, route and announcement resolution, and validation for saved projects. */
 import type { MetroLine, OrdinaryAnnouncementTemplates, Station, StudioState, TrainPreset } from './model';
-import { ARROW_DIMENSION_LIMITS, BACK_SCREEN_STYLES, HOLD_TEXT_STYLE, LED_WIDTHS, LEGACY_LED_LIMITS, LEGACY_STAGE_LABELS } from './model';
+import { ARROW_DIMENSION_LIMITS, BACK_SCREEN_STYLES, HOLD_TEXT_STYLE, LED_LEVEL, LED_WIDTHS, LEGACY_LED_LIMITS, LEGACY_STAGE_LABELS } from './model';
 import { CATALOG } from './catalog';
 import { PIS_EVIDENCE } from './pis-evidence';
 import { ROUTE_UPDATES } from './route-data';
@@ -140,8 +140,10 @@ export const DEFAULT_STATE: StudioState = {
   direction: '港城路', terminal: '港城路', terminalEn: '', terminalFollowsDirection: undefined, doorSide: 'right',
   arrowPosition: 'right', arrowMode: 'auto', arrowOnDuration: 1.5, arrowOffDuration: 1.5,
   ledTextColor: undefined, arrowColor: undefined, arrowShaftLength: undefined, arrowShaftThickness: undefined,
+  ledTextBrightness: LED_LEVEL.default, ledTextContrast: LED_LEVEL.default,
+  arrowBrightness: LED_LEVEL.default, arrowContrast: LED_LEVEL.default,
   arrowHeadLength: undefined, arrowHeadWidth: undefined,
-  speed: 354, tvSpeed: 354, backToBackSpeed: 354, scrollStart: 'text',
+  speed: 354, tvSpeed: 354, backToBackSpeed: 354, scrollStart: 'text', scrollStartPercent: 0,
   marqueePauseEnabled: undefined, marqueePauseSeconds: 0, thinChineseLed: false,
   gangwayWidth: LED_WIDTHS.gangway.default, backToBackWidth: LED_WIDTHS.backToBack.default,
   duration: 20, fontScale: 1, gap: 4, sound: false, loop: true, volume: .8,
@@ -598,6 +600,14 @@ export function parseProject(json: string): StudioState {
   }
   if (s.scrollStart !== undefined && s.scrollStart !== 'text' && s.scrollStart !== 'blank')
     throw new Error('项目的滚动开始位置无效。');
+  const startPercent = s.scrollStartPercent;
+  if (startPercent !== undefined && (typeof startPercent !== 'number' || !Number.isInteger(startPercent) || startPercent < 0 || startPercent > 100))
+    throw new Error('文字起始位置须在 0%–100% 之间。');
+  for (const key of ['ledTextBrightness', 'ledTextContrast', 'arrowBrightness', 'arrowContrast']) {
+    const level = s[key];
+    if (level !== undefined && (typeof level !== 'number' || !Number.isInteger(level) || level < LED_LEVEL.min || level > LED_LEVEL.max))
+      throw new Error(`LED 亮度与对比度须在 ${LED_LEVEL.min}%–${LED_LEVEL.max}% 之间。`);
+  }
   const pauseSeconds = s.marqueePauseSeconds;
   if (pauseSeconds !== undefined && pauseSeconds !== 0 &&
       (typeof pauseSeconds !== 'number' || !Number.isFinite(pauseSeconds) || pauseSeconds < .1 || pauseSeconds > 10))

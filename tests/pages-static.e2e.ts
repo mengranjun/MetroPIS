@@ -74,6 +74,18 @@ test('GitHub Pages 子目录可显示及保存场景，并导出实际可播放�
 
     await page.getByRole('tab', {name:'声音', exact:true}).click();
     await expect(page.getByLabel('自动播报引擎').getByRole('option', { name: /Qwen3-TTS/ })).toBeDisabled();
+    const help = page.getByRole('region', { name:'AI 克隆语音使用说明' });
+    await expect(help).toContainText('网页版无法运行 Qwen3-TTS');
+    await expect(help.getByRole('link', { name:'项目仓库' })).toHaveAttribute('href', 'https://github.com/mengranjun/MetroPIS');
+    await help.locator('summary').click();
+    await expect(help.getByText('启动PIS.cmd', {exact:true})).toBeVisible();
+    await expect(help.getByRole('link', { name:'模型安装指南' })).toHaveAttribute('href', /docs\/qwen-voice\.md/);
+    await expect(help).toContainText('http://127.0.0.1:5173');
+    await expect(page.getByRole('button', {name:'刷新 AI 语音服务状态'})).toHaveCount(0);
+    await page.getByRole('button', {name:'单独导出 AI 音频…'}).click();
+    const dialogAI = page.getByRole('dialog', {name:'导出 AI 音频'});
+    await expect(dialogAI.getByRole('region', {name:'AI 克隆语音使用说明'})).toBeVisible();
+    await dialogAI.getByRole('button', {name:'关闭导出 AI 音频'}).click();
     await page.getByText('站名发音卡', { exact: true }).click();
     await expect(page.getByRole('button', { name: '生成并导出英文朗读名' })).toBeDisabled();
     await page.getByRole('button', {name:'打开音频工作台'}).click();

@@ -161,7 +161,10 @@ test('较短的导入音源在自适应导出中仅播放一次，即使编辑�
   });
   await openGangwayExport(page);
   const { path } = await exportMP4(page);
-  expect(Number(probe(path).format.duration)).toBeGreaterThan(2.8);
+  const duration = Number(probe(path).format.duration);
+  expect(duration).toBeGreaterThan(1.8);
+  expect(duration).toBeLessThan(2.3);
+  expect(redPixels(path, .45)).toBeGreaterThan(100);
   expect(audioPeak(path, .1)).toBeGreaterThan(1_000);
   expect(audioPeak(path, 1.1)).toBeLessThan(100);
 });

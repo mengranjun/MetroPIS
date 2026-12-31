@@ -60,7 +60,7 @@ test('09A02 renders larger Chinese ink, a blank separating row, and seven-row En
   await writeFile(testInfo.outputPath('09a02-measured-matrix.png'), Buffer.from(result.image.split(',')[1], 'base64'));
 });
 
-test('09A02 uses its own horizontal arrow while blink and placement preserve both text margins', async ({ page }) => {
+test('09A02 uses its own horizontal arrow and blinking preserves each selected text window', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -85,14 +85,15 @@ test('09A02 uses its own horizontal arrow while blink and placement preserve bot
     };
     const classic = sample('06C02', 0), on = sample('09A02', 0), otherDoor = sample('09A02', 0, 'right');
     const blink = [1.49, 1.5, 2.99, 3].map(t => sample('09A02', t).points.length);
-    const hashes = ['left', 'right', 'both', 'hidden'].flatMap(position => [0, 1.5].map(t => sample('09A02', t, 'left', position as 'left').hash));
+    const hashes = (['left', 'right', 'both', 'hidden'] as const).map(position => [0, 1.5].map(t => sample('09A02', t, 'left', position).hash));
     return { classic: classic.points, down: on.points, otherDoor: otherDoor.points, blink, hashes };
   });
   expect(result.down.length).toBeGreaterThan(30);
   expect(result.down).not.toEqual(result.classic);
   expect(result.otherDoor).toEqual(result.down);
   expect(result.blink).toEqual([result.down.length, 0, 0, result.down.length]);
-  expect(new Set(result.hashes).size).toBe(1);
+  for (const [on, off] of result.hashes) expect(off).toBe(on);
+  expect(result.hashes[2]).toEqual(result.hashes[3]);
 });
 
 test('09A02 keeps each language movement rule in all four display modes', async ({ page }) => {

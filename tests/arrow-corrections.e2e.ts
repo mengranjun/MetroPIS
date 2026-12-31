@@ -43,15 +43,16 @@ test('horizontal arrow families point outwards from each reserved slot independe
   expect(errors).toEqual([]);
 });
 
-test('arrow positions and blinking do not move the text window or occupy either reserved margin',async({page})=>{
+test('blinking preserves the selected margins and classic panels always reserve both sides',async({page})=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const {DEFAULT_STATE}=await import('/src/data.ts');const {renderScreen}=await import('/src/renderer.ts');const canvas=document.createElement('canvas');const failures:string[]=[];
     // Select a stable CPU readback backend before hashing; Chrome otherwise may switch
     // from GPU to CPU antialiasing midway through repeated getImageData calls.
     canvas.getContext('2d',{willReadFrequently:true});
-    const profiles=[['06C02',57,34,1326,110,80],['09A02',48,24,1344,168,182],['06C04',151,35,1224,168,85],['09A03',52,35,1336,168,109],['09A04',52,35,1336,168,109],['18A01',52,34,1336,110,70],['14A01',56,41,1328,96,65]] as const;
+    const profiles=[['06C02',57,34,1326,110,80],['09A02',48,24,1344,168,91],['06C04',151,35,1224,168,92],['09A03',52,35,1336,168,58],['09A04',52,35,1336,168,58],['18A01',52,34,1336,110,70],['14A01',56,41,1328,96,65]] as const;
     for(const [presetId,x,y,w,h,margin] of profiles){
+      const nativeDual=['09A02','06C04','09A03','09A04'].includes(presetId);
       const hashes:number[]=[];
       for(const arrowPosition of ['left','right','both','hidden']){
         const state={...DEFAULT_STATE,presetId,arrowPosition,speed:0,phase:'arriving',displayMode:'bilingual-static',customMessage:'本次终点站港城路。下一站世纪大道。'};
@@ -59,9 +60,12 @@ test('arrow positions and blinking do not move the text window or occupy either 
         renderScreen(canvas,{...state,phase:'next',displayMode:'normal',customMessage:'永'.repeat(30)},0,'gangway');
         const pixels=canvas.getContext('2d')!.getImageData(x,y,w,h).data;let min=w,max=-1;
         for(let i=0;i<pixels.length;i+=4)if(pixels[i]>150){const col=i/4%w;min=Math.min(min,col);max=Math.max(max,col);}
-        if(max<0||min<margin||max>w-margin)failures.push(`${presetId}/${arrowPosition}:text at ${min}..${max}`);
+        const left=nativeDual&&arrowPosition==='right'?0:margin;
+        const right=nativeDual&&arrowPosition==='left'?0:margin;
+        if(hashes.at(-2)!==hashes.at(-1))failures.push(`${presetId}/${arrowPosition}:blink moved text`);
+        if(max<0||min<left||max>w-right)failures.push(`${presetId}/${arrowPosition}:text at ${min}..${max}`);
       }
-      if(new Set(hashes).size!==1)failures.push(`${presetId}:text changed with arrow position or blink`);
+      if(!nativeDual&&new Set(hashes).size!==1)failures.push(`${presetId}:text changed with arrow position or blink`);
     }
     const arrowless:number[]=[];
     for(const arrowPosition of ['left','right','both','hidden']){renderScreen(canvas,{...DEFAULT_STATE,arrowPosition,speed:0,customMessage:'背靠背独立文字',displayMode:'bilingual-static'},0,'backToBack');const p=canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data;let hash=0;for(const n of p)hash=(Math.imul(hash,31)+n)>>>0;arrowless.push(hash);}

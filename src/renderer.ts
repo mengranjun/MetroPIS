@@ -2,12 +2,12 @@
 import { buildMessageParts, displayState, getBackToBackStyle, getDisplayPreset, getLine, getPreset, getTerminalEnglish, getVisibleStations, getRouteStations, getPhysicalRouteStations, getRingDirection, shouldShowTerminal, isLegacyLine6 } from './data';
 import { SERVICE_HOLD_MESSAGE } from './data';
 import { drawLcdText, lcdTextFits } from './lcd-text';
-import { DISPLAY_PROFILES, sharedGangwayPanel, hasHorizontalArrow, overdoorProfile } from './display-profiles';
+import { DISPLAY_PROFILES, sharedGangwayPanel, hasHorizontalArrow, hasNativeDualLed, overdoorProfile } from './display-profiles';
 import { arrow, bezel, circle, doorIcon, label, line, metroLogo, panel, round } from './screen-drawing';
 import { drawSharedMap } from './route-diagram';
 import { drawSharedPanel } from './gangway-panel';
 import { layoutMarquee, visibleMarqueeSegments, type MarqueeFrame } from './marquee';
-import { clearTextMask, drawLampMatrix, lamp } from './led-matrix';
+import { clearTextMask, drawLampMatrix, lamp, setLampLight } from './led-matrix';
 import { drawLedText } from './led-text';
 import { getService16Name } from './service16';
 import { ARROW_DIMENSION_LIMITS, HOLD_TEXT_STYLE, LED_WIDTHS } from './model';
@@ -55,7 +55,7 @@ function ledProfile(state: StudioState): LedProfile {
 }
 
 function isDualRow(state: StudioState): boolean {
-  return Boolean(state.displayMode && state.displayMode !== 'normal') || ['large-dual', 'modern-dual'].includes(ledProfile(state));
+  return Boolean(state.displayMode && state.displayMode !== 'normal') || hasNativeDualLed(getDisplayPreset(state));
 }
 
 function isAmberGlass(state: StudioState): boolean {
@@ -144,7 +144,9 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   const scope = options.scope ?? 'gangway';
   const backToBack = scope === 'backToBack';
   const measured09 = profile === 'large-dual' && !backToBack;
-  const horizontalArrow = hasHorizontalArrow(getDisplayPreset(state));
+  const preset = getDisplayPreset(state);
+  const nativeDual = !backToBack && hasNativeDualLed(preset);
+  const horizontalArrow = hasHorizontalArrow(preset);
   const dual = options.dual ?? isDualRow(state);
   const appearance = options.appearance;
   const rows = appearance?.rows ?? (measured09 ? MATRIX_09A02.rows : dual ? 40 : modern || options.photoSingle ? 32 : 16);
@@ -161,7 +163,11 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   };
   let shaftLength = arrowDimension('arrowShaftLength');
   let headLength = arrowDimension('arrowHeadLength');
-  const headWidth = arrowDimension('arrowHeadWidth');
+  // Fit horizontal heads to the available rows. On short panels keep at least
+  // one 16-column character between the two downward arrows and their margins.
+  const arrowPadding = nativeDual && !measured09 ? 0 : 2;
+  const maxHeadWidth = horizontalArrow ? rows : Math.floor((cols - 16) / 2) - arrowPadding * 2;
+  const headWidth = Math.min(arrowDimension('arrowHeadWidth'), Math.max(1, maxHeadWidth));
   const shaftThickness = Math.min(headWidth, arrowDimension('arrowShaftThickness'));
   const arrowDepth = shaftLength + headLength;
   if (!horizontalArrow && arrowDepth > rows - 2) {
@@ -170,16 +176,20 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   }
   const arrowLength = shaftLength + headLength;
   const arrowWidth = horizontalArrow ? arrowLength : headWidth;
-  const arrowPadding = 2;
-  // Retain both end slots when the indicator is off or hidden, including at legacy sizes.
-  const arrowSlot = hasArrowSlot ? Math.max(horizontalArrow ? 26 : 13, arrowWidth + arrowPadding * 2) : 0;
+  // 09A02 keeps the original two unlit columns outside the tip. The text
+  // starts immediately after the shaft, without the old 26-column gutter.
+  const slot = nativeDual ? arrowPadding + arrowWidth : Math.max(horizontalArrow ? 26 : 13, arrowWidth + arrowPadding * 2);
+  const reserveBoth = !nativeDual || state.arrowPosition === 'hidden' || state.arrowPosition === 'both';
+  const left = hasArrowSlot && (reserveBoth || state.arrowPosition === 'left') ? slot : 0;
+  const right = hasArrowSlot && (reserveBoth || state.arrowPosition === 'right') ? slot : 0;
   const mask = frame?.measureMarquee ? ctx : clearTextMask(scope, cols, rows);
   if (!mask) return;
   const message = state.serviceHold ? SERVICE_HOLD_MESSAGE : options.messages ?? buildMessageParts(state);
   drawLedText(mask, state, time, {
-    scope, start: arrowSlot, columns: cols - 2 * arrowSlot, rows, pitch, dual, measured09,
+    scope, start: left, columns: cols - left - right, rows, pitch, dual, measured09, nativeDual,
+    center: cols / 2 - left,
     anchorTerminal: !backToBack && !state.serviceHold && isAmberGlass(state),
-    thinChinese: Boolean(appearance?.thinChinese || (!backToBack && state.thinChineseLed && isLegacyLine6(getDisplayPreset(state).id))),
+    thinChinese: Boolean(appearance?.thinChinese || (!backToBack && state.thinChineseLed && (nativeDual || isLegacyLine6(preset.id)))),
     serifEnglish: Boolean(appearance?.serifEnglish),
     typeface: profile === 'modern-single' && !options.photoSingle ? SERIF_FONT : HEITI_FONT,
   }, message, frame);
@@ -194,10 +204,16 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
     scope, cols, rows, pitch, rowPitch, radius: pitch * (appearance?.dotRadius ?? .34),
     unlit: appearance ? appearance.unlit : options.legacy ? '#36392e' : modern || backToBack ? '#171515' : '#243023',
   };
-  drawLampMatrix(ctx, mask, grid, getLedTextColor(state, scope), appearance?.glow && (state.ledTextColor ?? appearance.glow));
+  drawLampMatrix(ctx, mask, grid, {
+    color: getLedTextColor(state, scope), glow: appearance?.glow && (state.ledTextColor ?? appearance.glow),
+    brightness: state.ledTextBrightness, contrast: state.ledTextContrast,
+  });
   // The arrow clock never changes the text clock or its reserved columns.
   if ((leftArrow || rightArrow) && arrowIsVisible(state, time)) {
-    ctx.fillStyle = state.arrowColor && /^#[\da-f]{6}$/i.test(state.arrowColor) ? state.arrowColor : defaults.arrowColor;
+    const arrowGrid = setLampLight(ctx, grid, {
+      color: state.arrowColor && /^#[\da-f]{6}$/i.test(state.arrowColor) ? state.arrowColor : defaults.arrowColor,
+      brightness: state.arrowBrightness, contrast: state.arrowContrast,
+    });
     ctx.beginPath();
     const rowOffset = Math.floor((rows - (horizontalArrow ? headWidth : arrowLength)) / 2);
     const shaftOffset = Math.floor((headWidth - shaftThickness) / 2);
@@ -207,14 +223,15 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
       if (start === null) continue;
       for (let depth = 0; depth < arrowLength; depth++) {
         const shaft = depth < shaftLength;
-        const headRadius = Math.max(tipRadius, headCenter - headWidth * (depth - shaftLength) / (2 * headLength));
+        const headRadius = depth === arrowLength - 1 && headLength > 1
+          ? tipRadius : Math.max(tipRadius, headCenter - headWidth * (depth - shaftLength) / (2 * headLength));
         const first = shaft ? shaftOffset : Math.ceil(headCenter - headRadius);
         const last = shaft ? shaftOffset + shaftThickness - 1 : Math.floor(headCenter + headRadius);
         for (let cross = first; cross <= last; cross++) {
           if (horizontalArrow) {
-            lamp(ctx, grid, start + (edge === 'left' ? arrowLength - depth - 1 : depth), rowOffset + cross);
+            lamp(ctx, arrowGrid, start + (edge === 'left' ? arrowLength - depth - 1 : depth), rowOffset + cross);
           } else {
-            lamp(ctx, grid, start + cross, rowOffset + depth);
+            lamp(ctx, arrowGrid, start + cross, rowOffset + depth);
           }
         }
       }
@@ -689,7 +706,7 @@ function tv(ctx: Ctx, state: StudioState, time: number, media?: FrameOptions) {
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = '#111';
   const safety = '请先下后上，注意站台间隙；请将座位让给有需要的乘客；地铁内严禁乞讨、卖艺、兜售物品。';
   const layout = layoutMarquee([ctx.measureText(safety).width], videoWidth, 80, 'inline');
-  for (const segment of visibleMarqueeSegments(layout, time, state.tvSpeed ?? state.speed, state.scrollStart, media)) {
+  for (const segment of visibleMarqueeSegments(layout, time, state.tvSpeed ?? state.speed, state, media)) {
     ctx.fillText(safety, x + segment.x, 500);
   }
   ctx.restore();

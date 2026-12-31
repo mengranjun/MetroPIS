@@ -40,8 +40,9 @@ export const LED_WIDTHS = {
   backToBack: { min: 640, max: 2560, default: 1280 },
 } as const;
 export const ARROW_DIMENSION_LIMITS = {
-  arrowShaftLength: 20, arrowShaftThickness: 16, arrowHeadLength: 12, arrowHeadWidth: 16,
+  arrowShaftLength: 20, arrowShaftThickness: 16, arrowHeadLength: 12, arrowHeadWidth: 40,
 } as const;
+export const LED_LEVEL = { min: 0, max: 200, default: 100 } as const;
 export type ArrowDimension = keyof typeof ARROW_DIMENSION_LIMITS;
 export interface Station { zh: string; en: string; transfers?: string[]; maglev?: boolean }
 export interface MetroBranch { id: string; name: string; stations: Station[] }
@@ -52,11 +53,12 @@ export interface StudioState {
   timelineCooldownSeconds?: number;
   displayPresetId?: string;
   direction: string; terminal: string; doorSide: 'left' | 'right'; arrowPosition: 'left' | 'right' | 'both' | 'hidden' | 'none';
-  tvSpeed?: number; backToBackSpeed?: number; scrollStart?: ScrollStart;
+  tvSpeed?: number; backToBackSpeed?: number; scrollStart?: ScrollStart; scrollStartPercent?: number;
   marqueePauseEnabled?: boolean; marqueePauseSeconds?: number;
   gangwayWidth?: number; backToBackWidth?: number;
-  ledTextColor?: string;
+  ledTextColor?: string; ledTextBrightness?: number; ledTextContrast?: number;
   thinChineseLed?: boolean;
+  arrowBrightness?: number; arrowContrast?: number;
   arrowColor?: string; arrowShaftLength?: number; arrowShaftThickness?: number;
   arrowHeadLength?: number; arrowHeadWidth?: number;
   duration: number; speed: number; fontScale: number; gap: number; sound: boolean; loop: boolean;

@@ -103,7 +103,7 @@ test('custom LED arrow dots retain their color and face the physical door direct
   ]);
 });
 
-test('only removing the LED arrow releases the text columns', async ({ page }) => {
+test('a narrow dual LED reserves the custom arrow width only on selected sides', async ({ page }) => {
   await page.goto('/');
   const pixels = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -125,11 +125,9 @@ test('only removing the LED arrow releases the text columns', async ({ page }) =
         }
         return total;
       };
-      return { edge: count(0, 26 * 7) + count(624 - 26 * 7, 624), center: count(36 * 7, 53 * 7) };
+      return { left: count(0, 34 * 7), right: count((89 - 34) * 7, 624), center: count(36 * 7, 53 * 7) };
     });
   });
   expect(pixels[0].center).toBeGreaterThan(0);
-  expect(pixels[1]).toEqual(pixels[0]);
-  expect(pixels[0].edge).toBe(0);
-  expect(pixels[2].edge).toBeGreaterThan(0);
+  expect(pixels.map(p => [p.left > 0, p.right > 0])).toEqual([[false, false], [true, false], [true, true]]);
 });

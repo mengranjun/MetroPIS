@@ -39,15 +39,17 @@ export function layoutMarquee(
   return { viewportWidth: viewport, gap, period, segments };
 }
 
-function marqueeEntry(layout: MarqueeLayout, speed: number, startMode: ScrollStart): number {
-  return startMode === 'blank' ? layout.viewportWidth + speed : 0;
+/** 以实际可滚动区域为准，避免箭头、边框和屏宽影响首字的相对位置。 */
+export function marqueeEntry(viewport: number, mode?: ScrollStart, percent = 0): number {
+  if (mode === 'blank') return viewport;
+  return Number.isFinite(percent) ? viewport * (Math.max(0, Math.min(100, percent)) / 100) : 0;
 }
 
 /** 一次播放截止到最后一段出屏，不计循环前的尾部留白。 */
-export function marqueeDuration(layout: MarqueeLayout, speed: number, startMode: ScrollStart = 'text'): number {
+export function marqueeDuration(layout: MarqueeLayout, speed: number, startMode?: ScrollStart, startPercent?: number): number {
   if (!layout.viewportWidth || !Number.isFinite(speed) || speed <= 0) return 0;
   const last = layout.segments.at(-1);
-  return last ? (last.start + last.width + marqueeEntry(layout, speed, startMode)) / speed : 0;
+  return last ? (last.start + last.width + marqueeEntry(layout.viewportWidth, startMode, startPercent)) / speed : 0;
 }
 
 // Keep the shared displacement separate from the language-specific offset. Reconstructing
@@ -56,28 +58,27 @@ type Placement = MarqueeLayout['segments'][number] & { travel: number; x: number
 
 /** Visible segments in one pass, or in copies of the naturally repeating cycle. */
 export function marqueePlacements(
-  layout: MarqueeLayout, time: number, speed: number, startMode: ScrollStart = 'text', singlePass = false,
+  layout: MarqueeLayout, time: number, speed: number, startMode?: ScrollStart, singlePass = false, startPercent?: number,
 ): Placement[] {
   if (!layout.period || !layout.viewportWidth) return [];
   const seconds = Number.isFinite(time) ? Math.max(0, time) : 0;
   const pixelsPerSecond = Number.isFinite(speed) ? Math.max(0, speed) : 0;
   let period = layout.period;
-  const entry = marqueeEntry(layout, pixelsPerSecond, startMode);
-  if (!singlePass && startMode === 'blank') {
+  const entry = marqueeEntry(layout.viewportWidth, startMode, startPercent);
+  if (!singlePass && entry === layout.viewportWidth) {
     const last = layout.segments.at(-1);
     if (!last) return [];
-    // Clear the trailing glyphs before the next pass, then reserve one second of travel offscreen.
-    period = Math.max(period, last.start + last.width + layout.viewportWidth) + pixelsPerSecond;
+    // A short inline gap still has to clear the viewport before a blank restart.
+    period = Math.max(period, last.start + last.width + layout.viewportWidth);
   }
-  const traveled = seconds * pixelsPerSecond;
-  const progress = singlePass ? traveled : traveled % period;
-  // Avoid a stray trailing glyph when a fractional width rounds across the cycle boundary.
-  if (startMode === 'blank' && progress < pixelsPerSecond) return [];
-  const offset = progress - entry;
+  // Keep the first entry negative until the leading edge reaches the left side.
+  // Otherwise a preceding copy of a short ticker can appear to its left at t=0.
+  const distance = seconds * pixelsPerSecond - entry;
+  const offset = singlePass || distance < 0 ? distance : distance % period;
   const visible: Placement[] = [];
   for (const segment of layout.segments) {
     const start = segment.start - offset;
-    const firstCycle = Math.max(singlePass ? 0 : -Infinity, Math.floor((-start - segment.width) / period) + 1);
+    const firstCycle = Math.max(0, Math.floor((-start - segment.width) / period) + 1);
     const lastCycle = Math.min(singlePass ? 0 : Infinity, Math.ceil((layout.viewportWidth - start) / period) - 1);
     for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
       const travel = offset - cycle * period;
@@ -93,11 +94,12 @@ export interface MarqueeFrame {
 }
 
 export function visibleMarqueeSegments(
-  layout: MarqueeLayout, time: number, speed: number, startMode?: ScrollStart, options?: MarqueeFrame,
+  layout: MarqueeLayout, time: number, speed: number,
+  { scrollStart, scrollStartPercent }: Pick<StudioState, 'scrollStart' | 'scrollStartPercent'>, options?: MarqueeFrame,
 ) {
   if (options?.measureMarquee) {
-    options.measureMarquee(marqueeDuration(layout, speed, startMode));
+    options.measureMarquee(marqueeDuration(layout, speed, scrollStart, scrollStartPercent));
     return [];
   }
-  return marqueePlacements(layout, time, speed, startMode, options?.singlePass);
+  return marqueePlacements(layout, time, speed, scrollStart, options?.singlePass, scrollStartPercent);
 }

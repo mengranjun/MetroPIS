@@ -28,6 +28,7 @@ import { ScenePicker } from './ScenePicker';
 import { referencedAudioAssetIds, renderAudioQueue, resolveAudioQueue, type AudioLibraryState, type AudioQueueContext } from './audio-library';
 import { useQueueAudio, type AppliedQueueAudio } from './use-queue-audio';
 import { IS_PAGES_BUILD } from './deployment';
+import { LocalVoiceHelp } from './LocalVoiceHelp';
 import { TimelineEditor } from './TimelineEditor';
 import { RouteChangeDialog } from './RouteChangeDialog';
 import type { CheckSource } from './timeline-preflight';
@@ -64,6 +65,9 @@ function useDebouncedValue<T>(value: T, delay = 400): T {
 const STORAGE_KEY = 'sh-pis-studio-v1';
 const VOICE_ENGINE_KEY = 'sh-pis-voice-engine';
 const INITIAL_VOICE_STATUS: VoiceEngineStatus = { configured: false, status: 'unavailable' };
+const DISCONNECTED_VOICE_STATUS: VoiceEngineStatus = {
+  configured: false, status: 'unavailable', message: '无法连接本地 AI 语音服务，请检查工作台是否正在运行。',
+};
 const START_VOICE_PROGRESS: AiGenerationProgress = { label: '正在准备朗读任务', completed: 0, total: 0 };
 const VIDEO_EXPORT_FORMAT = IS_PAGES_BUILD ? 'WebM' : 'MP4';
 const MOBILE_WORKBENCH = '(max-width: 650px), (max-width: 950px) and (max-height: 520px) and (orientation: landscape) and (pointer: coarse)';
@@ -247,6 +251,7 @@ export default function App() {
   const browserTimeline = IS_PAGES_BUILD && timelineActive && !audioFile && !appliedQueue;
   const timingStateKey = useMemo(() => timelineActive ? JSON.stringify({
     ...state, ledTextColor: undefined, arrowColor: undefined, sound: undefined,
+    ledTextBrightness: undefined, ledTextContrast: undefined, arrowBrightness: undefined, arrowContrast: undefined,
     volume: undefined, aiSpeechTemplates: undefined, aiSpeechText: undefined, pronunciations: undefined, timelineCooldownSeconds: undefined, loop: undefined,
   }) : '', [timelineActive, state]);
   const visualSeconds = useMemo(() => timelineActive ? segments.map(segment => {
@@ -393,12 +398,15 @@ export default function App() {
     return () => { active = false; unsubscribe(); };
   }, [applyVoiceProfiles]);
 
+  const checkVoiceService = !IS_PAGES_BUILD && (tab === 'sound' || aiAudioOpen);
   useEffect(() => {
-    if (IS_PAGES_BUILD || (!soundVisited && !aiAudioOpen)) return;
+    if (!checkVoiceService) return;
     const abort = new AbortController();
-    void loadVoice().then(module => module.readVoiceStatus(abort.signal)).then(setVoiceStatus, () => {});
+    void loadVoice().then(module => module.readVoiceStatus(abort.signal))
+      .catch(() => DISCONNECTED_VOICE_STATUS)
+      .then(status => { if (!abort.signal.aborted) setVoiceStatus(status); });
     return () => abort.abort();
-  }, [soundVisited, aiAudioOpen]);
+  }, [checkVoiceService]);
 
   useEffect(() => {
     setTimelineAudio(null);
@@ -667,7 +675,10 @@ export default function App() {
   }
   async function refreshVoiceStatus() {
     try { setVoiceStatus(await (await loadVoice()).readVoiceStatus()); }
-    catch (error) { tell(error instanceof Error ? error.message : 'AI 语音状态读取失败。'); }
+    catch {
+      setVoiceStatus(DISCONNECTED_VOICE_STATUS);
+      tell(DISCONNECTED_VOICE_STATUS.message!);
+    }
   }
   async function requireVoiceProfiles(signal: AbortSignal) {
     if (!hasVoiceProfile) throw new Error('请先在「声音」页保存并选择中文或英语参考音色。');
@@ -1164,9 +1175,13 @@ export default function App() {
             <Field label="自动播报引擎">
               <select aria-label="自动播报引擎" value={voiceEngine} onChange={event => selectVoiceEngine(event.target.value === 'clone' ? 'clone' : 'system')}>
                 <option value="system">系统语音</option>
-                <option value="clone" disabled={IS_PAGES_BUILD}>AI 克隆语音（Qwen3-TTS）</option>
+                <option value="clone" disabled={IS_PAGES_BUILD}>AI 克隆语音（Qwen3-TTS）{IS_PAGES_BUILD && ' · 仅本地版'}</option>
               </select>
             </Field>
+            {(IS_PAGES_BUILD || voiceStatus !== INITIAL_VOICE_STATUS && (!voiceStatus.configured || voiceStatus.status === 'error')) && <>
+              <LocalVoiceHelp />
+              {!IS_PAGES_BUILD && <button type="button" className="text-button" onClick={() => void refreshVoiceStatus()}>刷新 AI 语音服务状态</button>}
+            </>}
             {!timelineActive && <details className="advanced-panel display-options">
               <summary>AI 朗读文本</summary>
               <p className="inline-note">当前是「{state.phase === 'next' ? '下一站' : '到站'}」阶段。这里的文字只用于 AI 朗读，随项目自动保存。</p>
@@ -1199,8 +1214,6 @@ export default function App() {
                 : '普通站按运营车型和报站阶段套用模板。模板自动保存，留空的语言静音。'}
               getValue={key => state.aiSpeechTemplates?.[preset.id]?.[key] ?? getOrdinaryAnnouncementTemplates(state)[key]}
               onEdit={editAiTemplate} onReset={resetAiTemplates}/>
-            {IS_PAGES_BUILD && <p className="inline-note">本地版可生成 AI 报站。网页版可导入生成的 WAV，随预览与 WebM 播放。</p>}
-            {!IS_PAGES_BUILD && (!voiceStatus.configured || voiceStatus.status === 'error') && <button type="button" className="text-button" onClick={() => void refreshVoiceStatus()}>刷新 AI 语音服务状态</button>}
             {voiceEngine === 'clone' && !usePreparedVoice && <p className="inline-note">当前使用导入音源或已应用队列。移除当前音源即可使用 AI 自动播报。</p>}
             {usePreparedVoice && <>
               <p className="inline-note">{useMixedQueue ? '按队列顺序播放录音，用所选音色补读站名、换乘线路和开门提示。' : '自动生成已选音色的语言。参考音色保存在此浏览器，生成的音轨可随本地视频导出。'}</p>

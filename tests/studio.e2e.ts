@@ -58,7 +58,7 @@ test('all screens export a real silent MP4', async ({page}, testInfo) => {
   await expect(page.getByRole('dialog',{name:'导出视频'})).not.toBeVisible();
 });
 
-test('single-screen MP4 plays audio during the initial blank second and projects save', async ({page}, testInfo) => {
+test('single-screen MP4 starts audio immediately with blank entry and projects save', async ({page}, testInfo) => {
   await page.goto('/');
   await page.locator('input[type=file][accept="audio/*"]').setInputFiles({name:'test-tone.wav',mimeType:'audio/wav',buffer:wav(4)});
   await page.getByRole('tab',{name:'动画',exact:true}).click();

@@ -3,8 +3,8 @@ import { alignedBackMarquees } from './back-alignment';
 import { isTerminalArrival } from './data';
 import { sevenRowEnglish } from './led-font';
 import { buildLegacyLedSequence, getLegacyLedPlacement, layoutLegacyLedSequence } from './led-sequence';
-import { thinLedSpaceWidth, thinLedText } from './led-thin';
-import { getMarqueePause, layoutMarquee, visibleMarqueeSegments, type MarqueeFrame, type MarqueeLayout } from './marquee';
+import { thinLedText } from './led-thin';
+import { getMarqueePause, layoutMarquee, marqueeEntry, visibleMarqueeSegments, type MarqueeFrame, type MarqueeLayout } from './marquee';
 import type { StudioState } from './model';
 
 type Ctx = CanvasRenderingContext2D;
@@ -15,9 +15,11 @@ interface TextWindow {
   scope: 'gangway' | 'backToBack';
   start: number;
   columns: number;
+  center: number;
   rows: number;
   pitch: number;
   dual: boolean;
+  nativeDual: boolean;
   measured09: boolean;
   anchorTerminal: boolean;
   thinChinese: boolean;
@@ -57,22 +59,30 @@ function fitLedRowFont(
   return metrics;
 }
 
-function terminalCenter(ctx: Ctx, text: string, name: string) {
+function terminalCenter(text: string, name: string, width: (part: string) => number, gap = 0) {
   const label = text.indexOf('终点站');
   const index = label < 0 || !name ? -1 : text.indexOf(name, label + 3);
-  return index < 0 ? 0 : ctx.measureText(text.slice(0, index)).width + ctx.measureText(name).width / 2;
+  return index < 0 ? 0 : width(text.slice(0, index)) + gap + width(name) / 2;
 }
 
 function measureRun(ctx: Ctx, text: string, state: StudioState, view: TextWindow, row: TextRow): TextRun {
   const { start, columns } = view;
   const { top, height, english, fixed, single } = row;
   const size = row.size * state.fontScale;
+  const terminal = view.anchorTerminal && !single && !english && !fixed ? state.terminal || state.direction : '';
   if (!english && view.thinChinese) {
-    const widthReferenceHeight = Math.min(height - 2, Math.max(10, Math.round(size * .8)));
-    const bitmap = thinLedText(text, height - 2, { widthReferenceHeight, maxWidth: fixed ? columns : undefined });
+    const nativeDual = view.nativeDual && !single;
+    const inkHeight = nativeDual ? Math.min(row.size, Math.max(12, Math.round(size))) : height - 2;
+    const widthReferenceHeight = nativeDual
+      ? Math.min(height + 2, Math.max(12, Math.round(size)))
+      : Math.min(height - 2, Math.max(10, Math.round(size * .8)));
+    const options = { widthReferenceHeight, nativeDual, maxWidth: fixed ? columns : undefined };
+    const bitmap = thinLedText(text, inkHeight, options);
     return {
-      width: bitmap.width, space: thinLedSpaceWidth(widthReferenceHeight),
-      draw: x => bitmap.draw(ctx, x, top + 1, start, start + columns),
+      width: bitmap.width, space: bitmap.space,
+      anchor: terminal ? terminalCenter(text, terminal,
+        part => thinLedText(part, inkHeight, options).width, bitmap.gap) : 0,
+      draw: x => bitmap.draw(ctx, x, top + (height - inkHeight) / 2, start, start + columns),
     };
   }
   const bitmap = !single && view.measured09 && english ? sevenRowEnglish(text) : undefined;
@@ -113,7 +123,7 @@ function measureRun(ctx: Ctx, text: string, state: StudioState, view: TextWindow
   return {
     width: fixed ? Math.min(columns, metrics.width) : metrics.width,
     space: ctx.measureText(' ').width,
-    anchor: view.anchorTerminal && !single && !english ? terminalCenter(ctx, text, state.terminal || state.direction) : 0,
+    anchor: terminal ? terminalCenter(text, terminal, part => ctx.measureText(part).width) : 0,
     draw(x) {
       ctx.font = font;
       ctx.scale(1, scaleY);
@@ -153,7 +163,7 @@ export function drawLedText(
   // Round exact half-steps in the direction of travel, tolerating frame-time arithmetic.
   const cells = (pixels: number) => Math.round(pixels / pitch + 1e-8);
   function movingText(layout: MarqueeLayout) {
-    return visibleMarqueeSegments(layout, time, speed, state.scrollStart, frame).map(segment => ({
+    return visibleMarqueeSegments(layout, time, speed, state, frame).map(segment => ({
       index: segment.index, column: cells(segment.start) - cells(segment.travel),
     }));
   }
@@ -168,7 +178,7 @@ export function drawLedText(
       const run = measureRun(ctx, stage.text, state, view, singleRow(stage.kind === 'english'));
       runs.set(`${stage.kind === 'english'}:${stage.text}`, run);
       return run.width * pitch;
-    }, width, speed, state.scrollStart === 'blank' ? 1 : 0, pauseSeconds, state.legacyStageSeconds);
+    }, width, speed, marqueeEntry(width, state.scrollStart, state.scrollStartPercent), pauseSeconds, state.legacyStageSeconds);
     if (frame?.measureMarquee) frame.measureMarquee(timeline.duration);
     else {
       const active = getLegacyLedPlacement(timeline, time, width, frame?.singlePass);
@@ -204,7 +214,8 @@ export function drawLedText(
     [upper.width * pitch, lower.width * pitch], width, [gap(upper), gap(lower)], (upper.anchor ?? 0) * pitch, pauseDistance,
   ) : undefined;
   function drawRow(row: TextRow, run: TextRun, layout?: MarqueeLayout) {
-    if (row.fixed) paint(run, row, Math.round((columns - run.width) / 2));
+    // Keep short labels centered on the cabinet. Shift only to avoid a reserved arrow.
+    if (row.fixed) paint(run, row, Math.round(Math.max(0, Math.min(columns - run.width, view.center - run.width / 2))));
     else {
       const scrolling = layout ?? layoutMarquee([run.width * pitch], width, gap(run), 'screen', pauseDistance);
       for (const { column } of movingText(scrolling)) paint(run, row, column);

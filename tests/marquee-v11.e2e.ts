@@ -39,7 +39,7 @@ test('adaptive rendering ends one full pass and respects scope and blank entry',
     };
   });
   const pitch = 110 / 16;
-  expect(results.blankDuration - results.duration).toBeCloseTo(1 + Math.floor(1326 / pitch) * pitch / 100);
+  expect(results.blankDuration - results.duration).toBeCloseTo(Math.floor(1326 / pitch) * pitch / 100);
   expect(results.flashes).toEqual([true, false, true]);
   expect(results.all).toBe(Math.max(results.duration, results.backDuration, results.tv));
   expect(results.tv).toBeGreaterThan(0);
@@ -118,7 +118,7 @@ test('bilingual scrolling keeps the shorter line clear across other LED profiles
   });
 });
 
-test('blank start clears scrolling LED rows for one second and leaves static rows in place', async ({ page }) => {
+test('blank start brings in scrolling rows immediately and leaves static rows in place', async ({ page }) => {
   await page.goto('/');
   const blankPatch = { scrollStart: 'blank' } as const;
   const cases: LedCase[] = [
@@ -130,15 +130,15 @@ test('blank start clears scrolling LED rows for one second and leaves static row
     { presetId: '06C04', scope: 'gangway', split: 132, patch: { ...blankPatch, displayMode: 'bilingual-static' } },
     { presetId: '09A02', scope: 'gangway', split: 140, patch: { ...blankPatch, phase: 'arriving', terminalArrivalMode: 'off' } },
   ];
-  const frames = await sampleLed(page, cases, [0, .99, 1.15]);
+  const frames = await sampleLed(page, cases, [0, .1, .3]);
   expect(frames.map(caseFrames => caseFrames.map(rows => rows.map(row => row.length > 0)))).toEqual([
-    [[false, false], [false, false], [true, true]],
-    [[false, false], [false, false], [true, true]],
-    [[false, false], [false, false], [true, false]],
-    [[false, false], [false, false], [true, false]],
-    [[true, false], [true, false], [true, true]],
+    [[false, false], [true, true], [true, true]],
+    [[false, false], [true, true], [true, true]],
+    [[false, false], [true, false], [true, false]],
+    [[false, false], [true, false], [true, false]],
+    [[true, false], [true, true], [true, true]],
     [[true, true], [true, true], [true, true]],
-    [[true, false], [true, false], [true, true]],
+    [[true, false], [true, true], [true, true]],
   ]);
   for (const [index, englishFixed] of [[4, false], [5, true], [6, false]] as const) {
     expect(frames[index][0][0]).toEqual(frames[index][2][0]);
@@ -146,7 +146,7 @@ test('blank start clears scrolling LED rows for one second and leaves static row
   }
 });
 
-test('09A03 and 09A04 preserve the English terminal anchor after the shared blank pause and on repeat', async ({ page }) => {
+test('09A03 and 09A04 preserve the English terminal anchor on immediate entry and repeat', async ({ page }) => {
   await page.goto('/');
   const samples = await page.evaluate(async () => {
     const { DEFAULT_STATE, buildMessageParts } = await import('/src/data.ts');
@@ -178,9 +178,9 @@ test('09A03 and 09A04 preserve the English terminal anchor after the shared blan
       try {
         renderScreen(canvas, { ...state, scrollStart: 'text' }, 0, 'gangway');
         const pitch = 168 / 40;
-        const cycle = 1 + (englishWidth + anchor + columns - 52) * pitch / state.speed;
-        const bothVisible = 1 + anchor * pitch / state.speed + .2;
-        const frames = [0, .99, 1.15, bothVisible, bothVisible + .1, cycle + .8, cycle + bothVisible].map(time => {
+        const cycle = (englishWidth + anchor + columns - 2 * 14) * pitch / state.speed;
+        const bothVisible = anchor * pitch / state.speed + .2;
+        const frames = [0, .05, .15, bothVisible, bothVisible + .1, cycle + .05, cycle + bothVisible].map(time => {
           positions = {};
           renderScreen(canvas, state, time, 'gangway');
           return positions;
@@ -193,20 +193,20 @@ test('09A03 and 09A04 preserve the English terminal anchor after the shared blan
   });
   for (const { frames, anchor, cellsPerTenth } of samples) {
     expect(frames[0]).toEqual({});
-    expect(frames[1]).toEqual({});
+    expect(Object.keys(frames[1])).toEqual(['chinese']);
     expect(Object.keys(frames[2])).toEqual(['chinese']);
     expect(frames[3].english - frames[3].chinese).toBe(Math.round(anchor));
     expect(frames[4].english - frames[4].chinese).toBe(Math.round(anchor));
     const traveled = frames[3].english - frames[4].english;
     expect(Number.isInteger(traveled)).toBe(true);
     expect(Math.abs(traveled - cellsPerTenth)).toBeLessThan(1);
-    expect(frames[5]).toEqual({});
+    expect(frames[5]).toEqual(frames[1]);
     expect(frames[6].chinese).toBeCloseTo(frames[3].chinese);
     expect(frames[6].english).toBeCloseTo(frames[3].english);
   }
 });
 
-test('TV ticker holds its blank pause at the start and at the next cycle', async ({ page }) => {
+test('TV ticker enters from just outside the screen immediately at the start and next cycle', async ({ page }) => {
   await page.goto('/');
   const visible = await page.evaluate(async () => {
     const { DEFAULT_STATE } = await import('/src/data.ts');
@@ -222,14 +222,14 @@ test('TV ticker holds its blank pause at the start and at the next cycle', async
     };
     const state = { ...DEFAULT_STATE, tvSpeed: 400 };
     renderScreen(canvas, state, 0, 'tv');
-    const cycle = 1 + (649 + tickerWidth) / state.tvSpeed;
-    return [0, .99, 1.15, cycle + .5, cycle + .99, cycle + 1.15].map(time => {
+    const cycle = (649 + tickerWidth) / state.tvSpeed;
+    return [0, .1, .3, cycle, cycle + .1, cycle + .3].map(time => {
       renderScreen(canvas, { ...state, scrollStart: 'blank' }, time, 'tv');
       const pixels = ctx.getImageData(22, 477, 635, 44).data;
       return pixels.some((value, i) => i % 4 === 0 && value < 90);
     });
   });
-  expect(visible).toEqual([false, false, true, false, false, true]);
+  expect(visible).toEqual([false, true, true, false, true, true]);
 });
 
 test('each scrolling speed affects only its own screen and old projects use the shared value', async ({ page }) => {

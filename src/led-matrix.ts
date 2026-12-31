@@ -1,6 +1,7 @@
 // Each physical display retains just its current text mask and the unlit lamp board.
 // The two displays alternate during preview and export, with different native pitches.
 import { LED_INK_THRESHOLD } from './led-thin';
+import { LED_LEVEL } from './model';
 
 type Ctx = CanvasRenderingContext2D;
 type Scope = 'gangway' | 'backToBack';
@@ -62,19 +63,47 @@ function drawUnlitBoard(ctx: Ctx, grid: Grid) {
   ctx.drawImage(surface.board.canvas, 0, 0);
 }
 
-export function drawLampMatrix(ctx: Ctx, mask: Ctx, grid: Grid, color: string, glow?: string) {
+interface LampLight {
+  color: string;
+  glow?: string;
+  brightness?: number;
+  contrast?: number;
+}
+
+/** 只调正在发光的灯点。保持 RGB 比例，纯红等已满量程的颜色用同色光晕表现增亮。 */
+export function setLampLight(ctx: Ctx, grid: Grid, light: LampLight) {
+  const brightness = (light.brightness ?? LED_LEVEL.default) / 100;
+  const contrast = (light.contrast ?? LED_LEVEL.default) / 100;
+  let color = light.color;
+  if (brightness !== 1) {
+    const rgb = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+    const gain = Math.min(brightness, 255 / Math.max(1, ...rgb));
+    color = '#' + rgb.map(channel => Math.round(channel * gain).toString(16).padStart(2, '0')).join('');
+  }
+  ctx.fillStyle = color;
+  const boost = Math.max(0, brightness - 1);
+  if (light.glow || boost) {
+    ctx.shadowColor = light.glow && !boost ? light.glow : color;
+    ctx.shadowBlur = grid.pitch * (light.glow ? .85 : .7);
+    if (!light.glow) ctx.shadowColor = color + Math.round(boost * 255).toString(16).padStart(2, '0');
+  }
+  // Low contrast blends the lit lamps into the unlit board. High contrast gives
+  // their solid cores more coverage even after video downsampling, without merging dots.
+  ctx.globalAlpha = brightness === 0 ? 0 : Math.min(1, contrast);
+  if (contrast <= 1) return grid;
+  const radius = Math.min(grid.pitch * .49, grid.radius * Math.sqrt(contrast));
+  return { ...grid, radius };
+}
+
+export function drawLampMatrix(ctx: Ctx, mask: Ctx, grid: Grid, light: LampLight) {
   const { cols, rows } = grid;
   drawUnlitBoard(ctx, grid);
   const pixels = mask.getImageData(0, 0, cols, rows).data;
   ctx.save();
-  ctx.fillStyle = color;
-  if (glow) {
-    ctx.shadowColor = glow;
-    ctx.shadowBlur = grid.pitch * .85;
-  }
+  const lit = setLampLight(ctx, grid, light);
   ctx.beginPath();
   for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
-    if (pixels[(row * cols + col) * 4 + 3] >= LED_INK_THRESHOLD) lamp(ctx, grid, col, row);
+    if (pixels[(row * cols + col) * 4 + 3] >= LED_INK_THRESHOLD) lamp(ctx, lit, col, row);
   }
   ctx.fill();
   ctx.restore();

@@ -138,7 +138,8 @@ describe('current user controls', () => {
     const display = {
       speed:375,tvSpeed:90,backToBackSpeed:165,scrollStart:'blank',
       gangwayWidth:1800,backToBackWidth:900,arrowPosition:'none',arrowColor:'#3bd95a',ledTextColor:'#a132cb',
-      arrowShaftLength:11,arrowShaftThickness:5,arrowHeadLength:7,arrowHeadWidth:14,
+      arrowShaftLength:11,arrowShaftThickness:5,arrowHeadLength:7,arrowHeadWidth:40,
+      scrollStartPercent:37, ledTextBrightness:175, ledTextContrast:200, arrowBrightness:0, arrowContrast:50,
     };
     expect(parseProject(JSON.stringify({...DEFAULT_STATE,...display}))).toMatchObject(display);
     expect(parseProject(JSON.stringify({...DEFAULT_STATE,arrowColor:''})).arrowColor).toBeUndefined();
@@ -148,6 +149,8 @@ describe('current user controls', () => {
     {tvSpeed:801},{backToBackSpeed:0},{scrollStart:'later'},{gangwayWidth:719},
     {backToBackWidth:641},{arrowColor:'green'},{arrowShaftLength:21},{arrowHeadWidth:0},
     {arrowShaftThickness:2.5},{arrowHeadLength:13},{ledTextColor:'white'},
+    {arrowHeadWidth:41},{scrollStartPercent:101},{scrollStartPercent:-1},{scrollStartPercent:0.5},
+    {ledTextBrightness:201},{ledTextContrast:-1},{arrowContrast:null},{arrowBrightness:'100'},
   ])('rejects settings that cannot be rendered or exported safely: %j', patch => {
     expect(() => parseProject(JSON.stringify({...DEFAULT_STATE,...patch}))).toThrow();
   });

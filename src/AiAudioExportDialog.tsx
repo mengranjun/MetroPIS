@@ -17,6 +17,7 @@ import {
   type AiAudioTimingMode,
 } from './ai-audio-export';
 import { IS_PAGES_BUILD } from './deployment';
+import { LocalVoiceHelp } from './LocalVoiceHelp';
 import { saveBlob } from './download';
 import { formatExportFilename, type ExportNamingConfig } from './export-naming';
 import { ExportNamingEditor } from './ExportNamingEditor';
@@ -260,7 +261,7 @@ export function AiAudioExportDialog({
           : ' 保留各分镜独立的静音与音量覆盖；全局播放静音不影响单独导出。')}
       </p>
 
-      {IS_PAGES_BUILD && <p className="error-note" role="status">网页版暂不支持本地合成，请使用本地版导出 AI 音频 WAV。</p>}
+      {IS_PAGES_BUILD && <LocalVoiceHelp />}
       {!IS_PAGES_BUILD && (!voiceStatus.configured || voiceStatus.status === 'error') && <div className="ai-export-status-row">
         <span className="error-note">{voiceStatus.message || '本地 Qwen3-TTS 运行环境尚未就绪，导出时将再次检测。'}</span>
         <button className="text-button" type="button" disabled={busy || refreshing} onClick={() => void refreshStatus()}>
