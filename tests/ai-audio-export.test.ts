@@ -214,6 +214,7 @@ describe('exportStandaloneAiAudio', () => {
     expect(mockTimelineAudio.prepareTimelinePlayback.mock.calls[0][3].cooldown).toBe(2);
     expect(result.filename).toBe('6号线-全程-英文-AI音频.wav');
     expect(result.seconds).toBe(12);
+    expect(result.timeline).toEqual([{ ...sampleSegments[0], duration: 12 }]);
   });
 
   it('checks voice service readiness and reports unavailable runtime', async () => {

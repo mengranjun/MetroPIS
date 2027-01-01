@@ -60,8 +60,16 @@ describe('portable PIS projects', () => {
   });
 
   it('uses safe export defaults for invalid values', async () => {
-    const result = await readProjectPackage(fixture({ exportSettings: { durationMode: 'other', fps: 1.2, bitrateMbps: 200 } }));
+    const result = await readProjectPackage(fixture({ exportSettings: { durationMode: 'other', fps: 1.2, bitrateMbps: 200,
+      aiVideo:{ separateWav:true, includeVoice:'false', language:'de-DE' } } }));
     expect(result.exportSettings).toEqual(DEFAULT_EXPORT_SETTINGS);
+  });
+
+  it('keeps AI timing separate from the last manual duration', async () => {
+    const exportSettings = { ...DEFAULT_EXPORT_SETTINGS, durationMode: 'ai' as const,
+      aiVideo:{ separateWav:true, includeVoice:false, language:'zh-CN' as const } };
+    const packed = createProjectPackage({ state: { ...DEFAULT_STATE, duration: 17 }, exportSettings });
+    expect(await readProjectPackage(packed)).toMatchObject({ state: { duration: 17 }, exportSettings });
   });
 
   it('rejects truncated headers, damaged manifests, missing payload and unexpected trailing bytes', async () => {

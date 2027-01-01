@@ -95,10 +95,13 @@ function checkLibrary(library: AudioLibraryState | null, queueApplied: boolean) 
 
 function safeSettings(value?: ExportSettings): ExportSettings | undefined {
   if (value === undefined) return;
-  const { fps, bitrateMbps, durationMode } = value ?? {};
+  const { fps, bitrateMbps, durationMode, aiVideo } = value ?? {};
   const { fps: frameRate, bitrate } = EXPORT_LIMITS;
   return {
-    durationMode: durationMode === 'custom' ? 'custom' : 'adaptive',
+    durationMode: durationMode === 'custom' || durationMode === 'ai' ? durationMode : 'adaptive',
+    ...(aiVideo && typeof aiVideo.separateWav === 'boolean' && typeof aiVideo.includeVoice === 'boolean'
+      && ['both', 'zh-CN', 'en-US'].includes(aiVideo.language)
+      ? { aiVideo: { separateWav:aiVideo.separateWav, includeVoice:aiVideo.includeVoice, language:aiVideo.language } } : {}),
     fps: Number.isInteger(fps) && fps >= frameRate.min && fps <= frameRate.max ? fps : DEFAULT_EXPORT_SETTINGS.fps,
     bitrateMbps: Number.isFinite(bitrateMbps) && bitrateMbps >= bitrate.min && bitrateMbps <= bitrate.max
       ? bitrateMbps : DEFAULT_EXPORT_SETTINGS.bitrateMbps,

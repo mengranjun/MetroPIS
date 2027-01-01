@@ -7,18 +7,36 @@ import { createProjectPackage, readProjectPackage } from '../src/project-package
 const ordinary = { ...DEFAULT_STATE, terminalArrivalMode: 'off' } satisfies StudioState;
 
 describe('AI 播报文案', () => {
-  test('默认按运营场景生成，滚动全文和普通屏幕模板各自独立', () => {
+  test('跟随普通报站模板和站名，不读屏幕的完整滚动文案覆盖', () => {
     const overridden = {
       ...ordinary,
       customMessage: '请阅读屏幕。\nPlease read the screen.',
-      ordinaryTemplates: { [ordinary.presetId]: { nextZh: '乘客提示', nextEn: 'Screen reminder.' } },
+      ordinaryTemplates: { [ordinary.presetId]: { nextZh: '乘客提示：{station}', nextEn: 'Reminder for {stationEn}.' } },
     };
     const defaults = getAiSpeechTexts(ordinary);
     expect(defaults['zh-CN']).toContain('世纪大道');
     expect(defaults['en-US']).toContain('Century Avenue');
-    expect(getAiSpeechTexts(overridden)).toEqual(defaults);
-    expect(getAiSpeechTexts({ ...overridden, customMessage: '' })).toEqual(defaults);
+    const expected = {
+      'zh-CN': '乘客提示：世纪大道可换乘2号线，4号线，9号线。',
+      'en-US': 'Reminder for Century Avenue. You can transfer to Line 2, Line 4 and Line 9.',
+    };
+    expect(getAiSpeechTexts(overridden)).toEqual(expected);
+    expect(getAiSpeechTexts({ ...overridden, customMessage: '' })).toEqual(expected);
     expect(buildMessageParts(overridden).chinese).toBe(overridden.customMessage);
+  });
+
+  test('普通模板、AI 模板和单场景全文按语种和阶段逐项覆盖，清空不回填', () => {
+    const state = {
+      ...ordinary, transferMode: 'off' as const,
+      ordinaryTemplates: { [ordinary.presetId]: { nextZh: '普通预告', nextEn: 'Next', arrivalZh: '普通到站', arrivalEn: 'Arrived' } },
+      aiSpeechTemplates: { [ordinary.presetId]: { nextZh: '语音预告', arrivalEn: '' } },
+      aiSpeechText: { nextEn: '', arrivalZh: '单独到站' },
+    };
+    expect(getAiSpeechTexts(state)).toEqual({ 'zh-CN': '语音预告', 'en-US': '' });
+    expect(getAiSpeechTexts({ ...state, phase: 'arriving' })).toEqual({ 'zh-CN': '单独到站', 'en-US': '' });
+    expect(getAiSpeechTexts({ ...state, aiSpeechText: undefined })['en-US']).toBe('Next');
+    expect(getAiSpeechTexts({ ...state, aiSpeechTemplates: undefined })['zh-CN']).toBe('普通预告');
+    expect(buildMessageParts(state)).toEqual({ chinese: '普通预告', english: 'Next' });
   });
 
   test('按运营车型和阶段选择 AI 模板，并沿用换乘插入规则', () => {

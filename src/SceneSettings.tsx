@@ -666,7 +666,7 @@ export const SceneSettings = memo(function SceneSettings({
       <AnnouncementTemplateEditor
         title={`编辑普通报站文案 · ${preset.name}`}
         prefix="普通"
-        note="按运营车型自动保存。整项留空可隐藏对应语言。"
+          note="按运营车型自动保存。AI 朗读默认跟随这里的模板，已单独修改的内容会保留。整项留空可隐藏对应语言。"
         getValue={(key) => state.ordinaryTemplates?.[preset.id]?.[key] ?? getOrdinaryAnnouncementTemplates(state)[key]}
         onEdit={editOrdinaryTemplate}
         onReset={resetOrdinaryTemplates}

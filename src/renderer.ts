@@ -7,7 +7,7 @@ import { arrow, bezel, circle, doorIcon, label, line, metroLogo, panel, round } 
 import { drawSharedMap } from './route-diagram';
 import { drawSharedPanel } from './gangway-panel';
 import { layoutMarquee, visibleMarqueeSegments, type MarqueeFrame } from './marquee';
-import { clearTextMask, drawLampMatrix, lamp, setLampLight } from './led-matrix';
+import { clearTextMask, drawLampMatrix, fillLamps, lamp, litGrid } from './led-matrix';
 import { drawLedText } from './led-text';
 import { getService16Name } from './service16';
 import { ARROW_DIMENSION_LIMITS, HOLD_TEXT_STYLE, LED_WIDTHS } from './model';
@@ -186,10 +186,11 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   if (!mask) return;
   const message = state.serviceHold ? SERVICE_HOLD_MESSAGE : options.messages ?? buildMessageParts(state);
   drawLedText(mask, state, time, {
-    scope, start: left, columns: cols - left - right, rows, pitch, dual, measured09, nativeDual,
+    scope, start: left, columns: cols - left - right, rows, pitch, dual, measured09,
     center: cols / 2 - left,
     anchorTerminal: !backToBack && !state.serviceHold && isAmberGlass(state),
-    thinChinese: Boolean(appearance?.thinChinese || (!backToBack && state.thinChineseLed && (nativeDual || isLegacyLine6(preset.id)))),
+    thinChinese: state.thinChineseLed && (!backToBack || preset.gangwayDisplay === 'none')
+      ? '09A02' : appearance?.thinChinese ? '10A02-back' : undefined,
     serifEnglish: Boolean(appearance?.serifEnglish),
     typeface: profile === 'modern-single' && !options.photoSingle ? SERIF_FONT : HEITI_FONT,
   }, message, frame);
@@ -210,10 +211,7 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
   });
   // The arrow clock never changes the text clock or its reserved columns.
   if ((leftArrow || rightArrow) && arrowIsVisible(state, time)) {
-    const arrowGrid = setLampLight(ctx, grid, {
-      color: state.arrowColor && /^#[\da-f]{6}$/i.test(state.arrowColor) ? state.arrowColor : defaults.arrowColor,
-      brightness: state.arrowBrightness, contrast: state.arrowContrast,
-    });
+    const arrowGrid = litGrid(grid, state.arrowContrast);
     ctx.beginPath();
     const rowOffset = Math.floor((rows - (horizontalArrow ? headWidth : arrowLength)) / 2);
     const shaftOffset = Math.floor((headWidth - shaftThickness) / 2);
@@ -236,7 +234,10 @@ function drawGangwayLed(ctx: Ctx, state: StudioState, time: number, x: number, y
         }
       }
     }
-    ctx.fill();
+    fillLamps(ctx, grid, {
+      color: state.arrowColor && /^#[\da-f]{6}$/i.test(state.arrowColor) ? state.arrowColor : defaults.arrowColor,
+      brightness: state.arrowBrightness, contrast: state.arrowContrast,
+    });
   }
   ctx.restore();
 }

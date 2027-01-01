@@ -53,52 +53,59 @@ test('06C02 and 06C03 thin Chinese retains its lamp pattern while scrolling', as
   }
 });
 
-test('Line 6 aligns full Chinese glyphs to the second lamp row from each edge', async ({ page }) => {
+test('所有车型的中文细字与 09A02 共用点阵，在无连接处 LED 的车型上作用于背靠背屏', async ({ page }) => {
   await page.goto('/');
-  const samples = await page.evaluate(async () => {
-    const { DEFAULT_STATE } = await import('/src/data.ts');
+  const results = await page.evaluate(async () => {
+    const { DEFAULT_STATE, PRESETS } = await import('/src/data.ts');
     const { renderScreen } = await import('/src/renderer.ts');
+    const { thinLedText } = await import('/src/led-thin.ts');
     const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    const modes = [
-      { mode: 'normal', top: 34, pitch: 110 / 16, lastRow: 16 },
-      { mode: 'bilingual-static', top: 41, pitch: 156 / 40, lastRow: 23 },
-      { mode: 'bilingual-scroll', top: 41, pitch: 156 / 40, lastRow: 23 },
-    ] as const;
-    const results: { label: string; rows: number[]; lastRow: number; glyph: string }[] = [];
-
-    for (const presetId of ['06C02', '06C03']) for (const { mode, top, pitch, lastRow } of modes) {
-      for (const fontScale of [.6, 1, 1.6]) for (const glyph of ['到', '了', '开', '右', '边', '门', '二', '口', '溪', '一', '。']) {
-        renderScreen(canvas, { ...DEFAULT_STATE, presetId, fontScale, displayMode: mode, customMessage: `　${glyph}`,
-          thinChineseLed: true, arrowPosition: 'none', ledTextColor: '#ff00ff' }, .1, 'gangway', { singlePass: true });
-        const rows: number[] = [];
-        for (let row = 0; row < lastRow; row++) {
-          const y = Math.floor(top + (row + .5) * pitch);
-          const { data } = ctx.getImageData(56, y, 1328, 1);
-          if (data.some((channel, index) => index % 4 === 0 && channel === 255 &&
-              data[index + 1] === 0 && data[index + 2] === 255)) rows.push(row + 1);
+    const expected = document.createElement('canvas');
+    const source = '肇嘉浜路。';
+    const read = CanvasRenderingContext2D.prototype.getImageData;
+    let mask: ImageData | undefined;
+    CanvasRenderingContext2D.prototype.getImageData = function (x, y, w, h) {
+      const pixels = read.call(this, x, y, w, h);
+      if (w > 45 && h <= 40) mask = pixels;
+      return pixels;
+    };
+    const failures: string[] = [];
+    try {
+      for (const preset of PRESETS) {
+        const scope = preset.gangwayDisplay === 'none' ? 'backToBack' : 'gangway';
+        for (const scale of [1, 1.6]) {
+          const render = () => {
+            mask = undefined;
+            renderScreen(canvas, { ...DEFAULT_STATE, presetId: preset.id, customMessage: source,
+              fontScale: scale, thinChineseLed: true, arrowPosition: 'none', displayMode: 'normal' }, 0, scope);
+            return mask as ImageData | undefined;
+          };
+          const image = render();
+          if (!image) { failures.push(preset.id + ' missing'); continue; }
+          const { width, height, data } = image;
+          const cell = height === 40 ? 21 : height === 32 ? 30 : 16;
+          const top = height === 40 || height === 32 ? 1 : 0;
+          const scaled = Math.min(Math.round(cell * scale), height === 40 ? 25 : height === 32 ? 34 : 18);
+          expected.width = width;
+          expected.height = height;
+          const ctx = expected.getContext('2d')!;
+          const bitmap = thinLedText(source, cell, { widthReferenceHeight: scaled });
+          bitmap.draw(ctx, 0, top, 0, width);
+          const reference = read.call(ctx, 0, 0, width, height).data;
+          if (!data.some((v, i) => i % 4 === 3 && v) ||
+            !data.every((v, i) => i % 4 !== 3 || v === reference[i])) failures.push(preset.id + '/' + scale);
         }
-        results.push({ label: `${presetId} ${mode} ${fontScale} ${glyph}`, rows, lastRow, glyph });
       }
+    } finally {
+      CanvasRenderingContext2D.prototype.getImageData = read;
     }
-    return results;
+    return { count: PRESETS.length, failures };
   });
-
-  for (const { label, rows, lastRow, glyph } of samples) {
-    if (glyph === '一') {
-      expect(rows.length, label).toBeGreaterThan(0);
-      expect(rows.length, label).toBeLessThanOrEqual(2);
-      expect(rows[0], label).toBeGreaterThan(lastRow / 3);
-    } else if (glyph === '。') {
-      expect(rows[0], label).toBeGreaterThan(lastRow / 2);
-      expect(rows.at(-1), label).toBeLessThan(lastRow);
-    } else {
-      expect([rows[0], rows.at(-1)], label).toEqual([2, lastRow - 1]);
-    }
-  }
+  expect(results.count).toBeGreaterThan(50);
+  expect(results.failures).toEqual([]);
 });
 
-test('thin Chinese gives each Han character one extra column of width', async ({ page }) => {
+test('10A02 photo back display keeps its original character spacing', async ({ page }) => {
   await page.goto('/');
   const widths = await page.evaluate(async () => {
     const { thinLedText } = await import('/src/led-thin.ts');
@@ -106,7 +113,7 @@ test('thin Chinese gives each Han character one extra column of width', async ({
     canvas.width = 16;
     canvas.height = 14;
     const ctx = canvas.getContext('2d')!;
-    const options = { widthReferenceHeight: 12 };
+    const options = { widthReferenceHeight: 12, style: '10A02-back' as const };
     const glyph = thinLedText('开', canvas.height, options);
     glyph.draw(ctx, 0, 0, 0, canvas.width);
     const { data } = ctx.getImageData(0, 0, canvas.width, 1);

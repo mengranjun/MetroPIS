@@ -7,7 +7,6 @@ import {
   getLine,
   getPreset,
   getDisplayPreset,
-  isLegacyLine6,
   selectDisplayPreset,
 } from './data';
 import {
@@ -152,7 +151,6 @@ export const AnimationSettings = memo(function AnimationSettings({
   const update = (patch: Partial<StudioState>) => setState((s) => ({ ...s, ...patch }));
   const displayPreset = getDisplayPreset(state);
   const nativeDual = hasNativeDualLed(displayPreset);
-  const thinLabel = nativeDual ? '中文细字' : '中文细字（试用版）';
   const arrowDefaults = getLedArrowDefaults(state);
   const customArrow = state.arrowColor || (state.arrowBrightness ?? LED_LEVEL.default) !== LED_LEVEL.default
     || (state.arrowContrast ?? LED_LEVEL.default) !== LED_LEVEL.default
@@ -223,8 +221,8 @@ export const AnimationSettings = memo(function AnimationSettings({
           timelineActive
             ? '该设置用于单场景。连续报站按各分镜的画面、声音与冷却时间计时。'
             : previewDuration > state.duration
-              ? `预览已延长至 ${previewDuration} 秒，以播完当前内容。自定义导出使用上方时长。`
-              : '用于预览时间轴和自定义导出。'
+              ? `预览已延长至 ${previewDuration} 秒，以播完当前内容。手动指定导出秒数时使用上方时长。`
+              : '用于预览时间轴和手动指定的导出时长。'
         }
       >
         <input
@@ -266,7 +264,7 @@ export const AnimationSettings = memo(function AnimationSettings({
         恢复三屏速度为 354 px/s
       </button>
       <Field label="滚动开始位置" hint={state.scrollStart === 'blank'
-        ? '首帧留空，文字立即从右侧屏外滚入。音频从第 0 秒开始。'
+        ? '滚动文字立即从右侧屏外进入，音频从第 0 秒开始。'
         : '拖动滑块可预览首字在各屏滚动区内的起点。静止文字保持原位。'}>
         <select
           aria-label="滚动开始位置"
@@ -483,18 +481,16 @@ export const AnimationSettings = memo(function AnimationSettings({
         </select>
       </Field>
       <LedFontSize value={state.fontScale} onChange={(fontScale) => update({ fontScale })} />
-      {(nativeDual || isLegacyLine6(displayPreset.id)) && (
-        <div className="setting-row">
-          <span>
-            {thinLabel}<small>{nativeDual ? '连接处上排使用细笔画点阵，可用上方的滑块调整大小。' : '字顶、字底对齐到中文区上下各第 2 排。LED 文字大小可调字宽。'}</small>
-          </span>
-          <Toggle
-            checked={state.thinChineseLed === true}
-            label={thinLabel}
-            onChange={() => update({ thinChineseLed: !state.thinChineseLed })}
-          />
-        </div>
-      )}
+      <div className="setting-row">
+        <span>中文细字<small>{displayPreset.gangwayDisplay === 'none'
+          ? '此车型未配置连接处 LED，在背靠背屏使用 09A02 式中文点阵。'
+          : '连接处 LED 使用 09A02 式中文点阵，英文保持原字形。'}</small></span>
+        <Toggle
+          checked={state.thinChineseLed === true}
+          label="中文细字"
+          onChange={() => update({ thinChineseLed: !state.thinChineseLed })}
+        />
+      </div>
       <div className="display-options">
         <Field label="LED 文字颜色" hint="同时调整连接处和背靠背屏的中英文。调亮灯点可保留原色，效果会随视频导出。">
           <LedColorInput

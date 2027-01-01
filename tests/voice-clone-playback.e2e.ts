@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 
 function tone(seconds: number, frequency = 440): Buffer {
   const rate = 24_000;
@@ -37,6 +38,34 @@ async function installVoices(page: Page, languages: Array<'zh-CN' | 'en-US'>) {
     }
   }, { bytes: tone(4).toString('base64'), languages });
 }
+
+test('语音服务断开、未安装或启动错误时可查看本地运行指引，服务恢复后提示消失', async ({page}) => {
+  let attempt = 0;
+  await page.route('**/api/voice-clone/status', route => {
+    attempt++;
+    if (attempt === 1) return route.abort();
+    if (attempt === 2) return route.fulfill({json:{configured:false, status:'unavailable', message:'缺少模型文件'}});
+    if (attempt === 3) return route.fulfill({json:{configured:true, status:'error', message:'模型启动失败'}});
+    return route.fulfill({json:{configured:true, status:'ready'}});
+  });
+  await page.goto('/');
+  await page.getByRole('tab', {name:'声音', exact:true}).click();
+  const help = page.getByRole('region', {name:'AI 克隆语音使用说明'});
+  const refresh = page.getByRole('button', {name:'刷新 AI 语音服务状态'});
+  await expect(help).toContainText('本地 AI 语音服务尚未就绪');
+  await expect(help.getByRole('link', {name:'安装指南',exact:true})).toHaveAttribute('href', /qwen-voice\.md/);
+  await refresh.click();
+  await expect(page.getByText('缺少模型文件')).toBeVisible();
+  await expect(help).toBeVisible();
+  await refresh.click();
+  await expect(page.getByText('模型启动失败')).toBeVisible();
+  await expect(help).toBeVisible();
+  await refresh.click();
+  await expect(help).toHaveCount(0);
+  await expect(refresh).toHaveCount(0);
+  await page.getByLabel('自动播报引擎').selectOption('clone');
+  await expect(page.getByLabel('自动播报引擎')).toHaveValue('clone');
+});
 
 test('selected Mandarin and English voices drive playback and reuse the same track for MP4', async ({ page }, testInfo) => {
   const requests: Array<{ language: 'zh-CN' | 'en-US'; text: string; referenceText: string }> = [];
@@ -351,4 +380,204 @@ test('Line 22 video and WAV use the previewed filenames, including changes saved
   await expect(panel.locator('summary')).toContainText('22号线-申江路站-抵达-视频.mp4');
   await page.getByRole('button', { name: '仅导出 AI 音频' }).click();
   await expect(panel.locator('summary')).toContainText('申江路站_抵达_英文_AI音频.wav');
+});
+
+function probeVideo(path: string) {
+  const streams = JSON.parse(execFileSync(process.env.FFPROBE_PATH || 'ffprobe', [
+    '-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', path,
+  ], { encoding:'utf8', windowsHide:true })).streams as {codec_type:string; duration:string}[];
+  return { seconds:Number(streams.find(s => s.codec_type === 'video')?.duration), audio:streams.some(s => s.codec_type === 'audio') };
+}
+
+async function downloadPair(page: Page) {
+  const dialog = page.getByRole('dialog', { name:'导出视频' });
+  const mp4 = page.waitForEvent('download', d => d.suggestedFilename().endsWith('.mp4'));
+  const wav = page.waitForEvent('download', d => d.suggestedFilename().endsWith('.wav'));
+  await dialog.getByRole('button', { name:'生成 MP4 + WAV', exact:true }).click();
+  const [video, audio] = await Promise.all([mp4, wav]);
+  expect(video.suggestedFilename().slice(0,-4)).toBe(audio.suggestedFilename().slice(0,-4));
+  await expect(dialog.getByRole('button', {name:'下载 WAV', exact:true})).toBeVisible();
+  return { video, audio };
+}
+
+test('跟随 AI 报站按完整 WAV 计时，可分别下载静音或有声视频，命名及录音一致', async ({ page }) => {
+  const calls: string[] = [];
+  const take = tone(.732, 780);
+  await page.route('**/api/voice-clone/status', route => route.fulfill({json:{configured:true,status:'ready'}}));
+  await page.route('**/api/voice-clone', route => {
+    calls.push(route.request().postDataJSON().text);
+    return route.fulfill({contentType:'audio/wav',body:take});
+  });
+  await page.goto('/');
+  await installVoices(page, ['zh-CN', 'en-US']);
+  await page.getByRole('tab', {name:'声音',exact:true}).click();
+  await page.getByText('AI 朗读文本', {exact:true}).click();
+  const zh = page.getByLabel('AI 中文朗读文本');
+  await zh.focus();
+  await zh.press('Control+Home');
+  await page.keyboard.insertText('各位乘客，');
+  const expected = await zh.inputValue();
+  await page.locator('input[type=file][accept="audio/*"]').setInputFiles({
+    name:'other.wav',mimeType:'audio/wav',buffer:tone(7,240),
+  });
+  await page.getByRole('button', { name:'导出视频',exact:true }).click();
+  const dialog = page.getByRole('dialog', { name:'导出视频' });
+  await dialog.getByLabel('导出画面').selectOption('gangway');
+  await dialog.getByLabel('导出时长模式').selectOption('custom');
+  await dialog.getByLabel('自定义导出时长').fill('18');
+  await dialog.getByRole('button', { name:'跟随 AI 报站' }).click();
+  await expect(dialog.getByLabel('自定义导出时长')).toHaveCount(0);
+  await dialog.getByRole('switch', {name:'分别导出视频和 AI 音频'}).click();
+  await expect(dialog.getByLabel('视频声音')).toHaveValue('mute');
+  await dialog.getByLabel('AI 报站语种').selectOption('zh-CN');
+  await dialog.getByLabel('导出帧率').fill('25');
+  await expect(dialog).toContainText('AI 合成后确定时长');
+  const panel = dialog.locator('.export-naming-panel');
+  await expect(panel.locator('summary')).toContainText('世纪大道站-预备-报站-6号线.wav');
+  await panel.locator('summary').click();
+  await panel.getByLabel('导出命名模板').fill('{time}-{station}.{scope}-{phase}');
+  const preview = await panel.locator('.export-naming-preview span').allTextContents();
+  await panel.locator('summary').click();
+  for (const audio of [false, true]) {
+    if (audio) await dialog.getByLabel('视频声音').selectOption('ai');
+    const pair = await downloadPair(page);
+    expect([pair.video.suggestedFilename(),pair.audio.suggestedFilename()]).toEqual(preview);
+    expect(await readFile((await pair.audio.path())!)).toEqual(take);
+    const path = (await pair.video.path())!;
+    expect(probeVideo(path)).toEqual({seconds:.76,audio});
+    if (audio) {
+      const samples = execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+        '-v','error','-i',path,'-map','0:a:0','-ac','1','-ar','24000','-f','s16le','-',
+      ], {windowsHide:true});
+      let error = 0;
+      for (let i=0; i<take.length-44; i+=2) error += Math.abs(take.readInt16LE(i+44)-samples.readInt16LE(i));
+      expect(error / ((take.length-44)/2)).toBeLessThan(450);
+    }
+    const again = page.waitForEvent('download');
+    await dialog.getByRole('button', {name:'下载 WAV', exact:true}).click();
+    expect((await again).suggestedFilename()).toBe(preview[1]);
+    await dialog.getByRole('button', {name:'返回导出设置'}).click();
+  }
+  expect(calls).toEqual([expected]);
+  await dialog.getByRole('switch', {name:'分别导出视频和 AI 音频'}).click();
+  await dialog.getByRole('button', {name:'手动输入秒数'}).click();
+  await expect(dialog.getByLabel('自定义导出时长')).toHaveValue('18');
+  await dialog.getByRole('button', {name:'跟随 AI 报站'}).click();
+  const single = page.waitForEvent('download');
+  await dialog.getByRole('button', {name:'生成 MP4',exact:true}).click();
+  expect(probeVideo((await (await single).path())!)).toEqual({seconds:.76,audio:true});
+  await expect(page.getByLabel('自动播报引擎')).toHaveValue('system');
+  await expect(page.locator('.audio-drop')).toContainText('other.wav');
+});
+
+test('整组屏幕实时导出时也跟随双语播报，包含两段之间的停顿', async ({ page }) => {
+  await page.route('**/api/voice-clone/status', route => route.fulfill({json:{configured:true,status:'ready'}}));
+  await page.route('**/api/voice-clone', route => route.fulfill({contentType:'audio/wav',body:tone(.68)}));
+  await page.goto('/');
+  await installVoices(page, ['zh-CN','en-US']);
+  await page.getByRole('button', {name:'导出视频',exact:true}).click();
+  const dialog = page.getByRole('dialog', {name:'导出视频'});
+  await dialog.getByLabel('导出时长模式').selectOption('custom');
+  await dialog.getByRole('button', {name:'跟随 AI 报站'}).click();
+  await dialog.getByRole('switch', {name:'分别导出视频和 AI 音频'}).click();
+  await dialog.getByLabel('视频声音').selectOption('ai');
+  await dialog.getByLabel('导出帧率').fill('25');
+  const pair = await downloadPair(page);
+  const path = (await pair.video.path())!;
+  const wav = await readFile((await pair.audio.path())!);
+  const seconds = wav.readUint32LE(40) / wav.readUint32LE(28);
+  expect(seconds).toBeCloseTo(.68 * 2 + .35, 2);
+  expect(probeVideo(path)).toEqual({seconds:Math.ceil(seconds*25)/25,audio:true});
+  const samples = execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-v','error','-i',path,'-map','0:a:0','-ac','1','-ar','8000','-f','s16le','-',
+  ], {windowsHide:true});
+  const peak = (a:number,b:number) => {
+    let max = 0;
+    for (let i=Math.round(a*8000)*2; i<Math.min(samples.length,b*16000); i+=2) max=Math.max(max,Math.abs(samples.readInt16LE(i)));
+    return max;
+  };
+  expect(peak(.1,.5)).toBeGreaterThan(500);
+  expect(peak(.8,.93)).toBeLessThan(200);
+  expect(peak(1.58,1.68)).toBeGreaterThan(500);
+});
+
+test('连续报站的分开导出复用带静音、延长和冷却的时间轴，预览静音不影响 WAV', async ({ page }) => {
+  await page.route('**/api/voice-clone/status', route => route.fulfill({json:{configured:true,status:'ready'}}));
+  await page.route('**/api/voice-clone', route => route.fulfill({contentType:'audio/wav',body:tone(.64)}));
+  await page.goto('/');
+  await installVoices(page, ['zh-CN']);
+  await page.evaluate(async () => {
+    const { DEFAULT_STATE } = await import('/src/data.ts');
+    const segment = { station:'世纪大道', stationEn:'Century Avenue', phase:'next', duration:.1 };
+    localStorage.setItem('sh-pis-studio-v1',JSON.stringify({
+      ...DEFAULT_STATE, mode:'timeline', displayMode:'bilingual-static', sound:false, volume:0, timelineCooldownSeconds:.2,
+      timeline:[{...segment,id:'a'}, {...segment,id:'b',sound:false,duration:.28}, {...segment,id:'c',phase:'arriving'}],
+    }));
+  });
+  await page.reload();
+  await page.getByRole('button', {name:'导出视频',exact:true}).click();
+  const dialog = page.getByRole('dialog', {name:'导出视频'});
+  await dialog.getByRole('switch', {name:'分别导出视频和 AI 音频'}).click();
+  await dialog.getByLabel('导出画面').selectOption('gangway');
+  await dialog.getByLabel('导出帧率').fill('25');
+  const pair = await downloadPair(page);
+  expect(pair.video.suggestedFilename()).toBe('连续报站-报站-6号线.mp4');
+  expect(probeVideo((await pair.video.path())!)).toEqual({seconds:2.16,audio:false});
+  const wav = await readFile((await pair.audio.path())!);
+  expect((wav.length - 44) / (24000 * 4)).toBe(2.16);
+  const slice = (a:number,b:number) => wav.subarray(44+Math.round(a*96000),44+Math.round(b*96000)).some(Boolean);
+  expect(slice(.1,.5)).toBe(true);
+  expect(slice(.64,1.32)).toBe(false);
+  expect(slice(1.32,1.96)).toBe(true);
+  expect(slice(1.96,2.16)).toBe(false);
+});
+
+test('跟随 AI 报站缺少音色时提示设置，不能用手动秒数或静音轨替代', async ({ page }) => {
+  await page.setViewportSize({width:375,height:720});
+  await page.goto('/');
+  await page.getByRole('button', {name:'导出视频',exact:true}).click();
+  const dialog = page.getByRole('dialog', {name:'导出视频'});
+  await dialog.getByLabel('导出时长模式').selectOption('custom');
+  await dialog.getByRole('button', {name:'跟随 AI 报站'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('参考音色');
+  await expect(dialog.getByRole('alert')).toBeInViewport({ratio:1});
+  await expect(dialog.getByRole('button',{name:'生成 MP4'})).toBeDisabled();
+  await dialog.getByRole('button',{name:'前往声音设置'}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('tab',{name:'声音',exact:true})).toHaveAttribute('aria-selected','true');
+});
+
+test('手动导出短视频仍保留完整 WAV，项目包恢复分开导出的语种和静音设置', async ({page}) => {
+  const take = tone(3.61);
+  await page.route('**/api/voice-clone/status', route => route.fulfill({json:{configured:true,status:'ready'}}));
+  await page.route('**/api/voice-clone', route => route.fulfill({contentType:'audio/wav',body:take}));
+  await page.goto('/');
+  await installVoices(page, ['zh-CN']);
+  const exportButton = page.getByRole('button', {name:'导出视频',exact:true});
+  await exportButton.click();
+  const dialog = page.getByRole('dialog', {name:'导出视频'});
+  await dialog.getByLabel('导出画面').selectOption('overdoor');
+  await dialog.getByLabel('导出时长模式').selectOption('custom');
+  await dialog.getByLabel('自定义导出时长').fill('3');
+  await dialog.getByLabel('导出帧率').fill('10');
+  await dialog.locator('.export-pair-toggle > span').click();
+  await dialog.getByLabel('AI 报站语种').selectOption('zh-CN');
+  const pair = await downloadPair(page);
+  expect(probeVideo((await pair.video.path())!)).toEqual({seconds:3,audio:false});
+  expect((await readFile((await pair.audio.path())!)).equals(take)).toBe(true);
+  await expect(dialog).toContainText('手动设置的视频时长短于完整报站');
+  await dialog.getByRole('button',{name:'完成',exact:true}).click();
+  const saving = page.waitForEvent('download');
+  await page.getByRole('button',{name:'保存完整项目',exact:true}).click();
+  const packed = await readFile((await (await saving).path())!);
+  await page.reload();
+  page.once('dialog', d => d.accept());
+  await page.locator('input[accept*=".pisp"]').setInputFiles({
+    name:'test.pisp',mimeType:'application/octet-stream',buffer:packed,
+  });
+  await expect(page.getByText('完整项目已载入。')).toBeVisible();
+  await exportButton.click();
+  await expect(dialog.getByLabel('AI 报站语种')).toHaveValue('zh-CN');
+  await expect(dialog.getByLabel('视频声音')).toHaveValue('mute');
+  await expect(dialog.getByLabel('自定义导出时长')).toHaveValue('3');
 });

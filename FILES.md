@@ -31,7 +31,12 @@
 | [`SettingsNavigation.tsx`](src/SettingsNavigation.tsx) | 管理设置分组、键盘导航和跨页签快速定位。 |
 | [`SceneSettings.tsx`](src/SceneSettings.tsx) | 编辑运营线路、停靠站、开门方向、终点站及报站文案。 |
 | [`AnimationSettings.tsx`](src/AnimationSettings.tsx) | 配置显示车型、屏幕尺寸、速度、LED 文字、箭头和电视节目。 |
+| [`LocalVoiceHelp.tsx`](src/LocalVoiceHelp.tsx) | 在网页版或本地语音服务不可用时，提供仓库链接、模型安装与启动步骤。 |
 | [`AnnouncementTemplateEditor.tsx`](src/AnnouncementTemplateEditor.tsx) | 共用的普通、终点和 AI 报站模板编辑器。 |
+| [`ai-speech.ts`](src/ai-speech.ts) | 按阶段和语种选择普通模板、AI 模板或手改全文，生成朗读文案和发音片段。 |
+| [`ai-audio-export.ts`](src/ai-audio-export.ts) | 生成单场景或连续报站 WAV，提供与视频一致的分镜时间轴。 |
+| [`VideoExportOptions.tsx`](src/VideoExportOptions.tsx) | 选择画面、时长来源、帧率、码率及单独输出 WAV 和视频声音的设置。 |
+| [`PairedDownloads.tsx`](src/PairedDownloads.tsx) | 试听并分别重新下载本次生成的同名 MP4 和 WAV。 |
 | [`FormFields.tsx`](src/FormFields.tsx) | 提供带说明的字段、数值输入框和开关。 |
 | [`PreviewStack.tsx`](src/PreviewStack.tsx) | 编排四块同步屏幕及其放大、视频替换和样式选择入口。 |
 | [`Screen.tsx`](src/Screen.tsx) | 按屏幕类型刷新预览画布，门上线路图按闪灯周期更新。 |
@@ -53,14 +58,15 @@
 | [`display-profiles.ts`](src/display-profiles.ts) | 记录各车型的 LED 行数、实拍特征、开门箭头位置及屏幕形式。 |
 | [`exit-transfers.ts`](src/exit-transfers.ts) | 定义五个出站换乘站的线路组合以及方向例外。 |
 | [`export.ts`](src/export.ts) | 按选定时长和帧率录制画面并混入音源，提供网页 WebM 和本地 MP4 导出。 |
+| [`export-settings.ts`](src/export-settings.ts) | 计算自适应、手动输入和跟随 AI 报站三种时长。 |
 | [`frame-export.ts`](src/frame-export.ts) | 使用 WebCodecs 按帧号输出纯画布的 WebM，按样本位置混入音频。 |
 | [`gangway-panel.ts`](src/gangway-panel.ts) | 绘制共享的嵌入式、黑框和黑玻璃端屏。 |
 | [`led-font.ts`](src/led-font.ts) | 提供 09A02 使用的七行英文字模及点阵绘制方法。 |
-| [`led-matrix.ts`](src/led-matrix.ts) | 维护固定的灯点阵列、文字蒙版和未点亮的底板。 |
+| [`led-matrix.ts`](src/led-matrix.ts) | 维护固定的灯点阵列、文字蒙版和未点亮的底板，分别调整文字与箭头的亮度和对比度。 |
 | [`lcd-text.ts`](src/lcd-text.ts) | 测量并换行 LCD 长站名及双语停留提示。 |
 | [`led-sequence.ts`](src/led-sequence.ts) | 生成老老八模式的停留与分段滚动时序。 |
 | [`led-text.ts`](src/led-text.ts) | 测量并绘制各行文字，按整列移动字形。 |
-| [`led-thin.ts`](src/led-thin.ts) | 拟合、测量及绘制 06C02／06C03 的中文细字点阵。 |
+| [`led-thin.ts`](src/led-thin.ts) | 拟合、测量及绘制各车型共用的 09A02 式细字和 10A02 背靠背屏原有字形。 |
 | [`led-thin-glyphs.ts`](src/led-thin-glyphs.ts) | 供中文细字模式使用的报站和站名点阵字模。 |
 | [`main.tsx`](src/main.tsx) | 导入全局样式并将 React 应用挂载到网页。 |
 | [`marquee.ts`](src/marquee.ts) | 根据文字宽度、速度和时间计算各滚动段的位置与周期。 |
@@ -103,7 +109,8 @@
 | [`all-model-corrections.e2e.ts`](tests/all-model-corrections.e2e.ts) | 验证全车型的输入保存、箭头留位、共享电视导出及早期硬件配置。 |
 | [`announcements-v6.test.ts`](tests/announcements-v6.test.ts) | 校验终点站分阶段报站、换乘文案、英文标点和旧项目字段。 |
 | [`announcements-v9.test.ts`](tests/announcements-v9.test.ts) | 校验到站文案、龙阳路磁浮提示和 16 号线运行模式。 |
-| [`announcement-controls.e2e.ts`](tests/announcement-controls.e2e.ts) | 验证普通模板按车型保留，以及箭头选色、段间停顿和试用细字。 |
+| [`announcement-controls.e2e.ts`](tests/announcement-controls.e2e.ts) | 验证普通模板按车型保留、AI 朗读单向跟随、箭头选色、段间停顿和中文细字。 |
+| [`voice-clone-playback.e2e.ts`](tests/voice-clone-playback.e2e.ts) | 验证 AI 播报、命名、视频时长以及同名 MP4 和 WAV 的分开导出。 |
 | [`arrival-display-v10.test.ts`](tests/arrival-display-v10.test.ts) | 验证到站报站省去行车前缀，覆盖常规车型、环线和 16 号线。 |
 | [`arrival-tv-v10.e2e.ts`](tests/arrival-tv-v10.e2e.ts) | 检查各车型的电视站名标题随播放阶段变化，并保留自定义标题。 |
 | [`arrow-corrections.e2e.ts`](tests/arrow-corrections.e2e.ts) | 检查箭头方向、留位、灯阵连续性及 MP4 中的显示。 |
@@ -129,11 +136,12 @@
 | [`glyph-v7.e2e.ts`](tests/glyph-v7.e2e.ts) | 检查 LED 英文在小数滚动位置仍保持相邻字母间隔。 |
 | [`lcd-text.e2e.ts`](tests/lcd-text.e2e.ts) | 验证电视长站名换行和 LCD 停留提示的文字边界。 |
 | [`led-geometry-v11.e2e.ts`](tests/led-geometry-v11.e2e.ts) | 测量自定义 LED 柜体、灯距、方向箭头和预留区域。 |
+| [`led-light.e2e.ts`](tests/led-light.e2e.ts) | 对比纯红色文字和箭头调节前后的画布及 MP4 画面。 |
 | [`led-modes.e2e.ts`](tests/led-modes.e2e.ts) | 验证新背靠背样式、分段播报和滚动停留提示。 |
 | [`led-motion.e2e.ts`](tests/led-motion.e2e.ts) | 逐灯比较中英文位移，检查缩放笔画和完整文案。 |
 | [`led-sequence.test.ts`](tests/led-sequence.test.ts) | 验证分段播报文案、语言筛选和滚动时序。 |
 | [`led-text-color.e2e.ts`](tests/led-text-color.e2e.ts) | 验证两块 LED 的字色设置、复原、保存与真实视频导出。 |
-| [`led-thin.e2e.ts`](tests/led-thin.e2e.ts) | 验证 06C02／06C03 细字的笔画尺寸及滚动稳定性。 |
+| [`led-thin.e2e.ts`](tests/led-thin.e2e.ts) | 比对全部车型的中文细字点阵，并检查字间距及滚动稳定性。 |
 | [`legacy-controls.e2e.ts`](tests/legacy-controls.e2e.ts) | 验证老老八的独立间距、分段时长、项目存档和自适应导出。 |
 | [`line22.test.ts`](tests/line22.test.ts) | 检查 22 号线站序、临时车型及音频素材命名元数据。 |
 | [`marquee-v11.e2e.ts`](tests/marquee-v11.e2e.ts) | 测试各屏滚动速度、空白起点、双行对齐及段间停顿。 |

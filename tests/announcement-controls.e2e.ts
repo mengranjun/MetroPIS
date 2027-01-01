@@ -1,4 +1,4 @@
-// 验证普通模板按运营车型保存，并检查箭头选色、停顿开关与试用细字的画面。
+// 验证普通模板按运营车型保存，并检查箭头选色、停顿开关与中文细字的画面。
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
@@ -44,7 +44,48 @@ test('普通模板按车型和阶段保存，套用其他屏幕样式后仍使�
   await expect(arrivalEn).toHaveValue('Welcome to {stationEn}.');
 });
 
-test('动画页直接提供箭头选色、可关闭的停顿和试用细字', async ({ page }) => {
+test('朗读文本可就地改字，分语种单向跟随普通模板，恢复后读取最新文案', async ({ page }) => {
+  await page.goto('/');
+  const scene = page.getByRole('tab', {name:'线路车型', exact:true});
+  const sound = page.getByRole('tab', {name:'声音', exact:true});
+  const templates = page.getByText(/编辑普通报站文案/);
+  const nextZh = page.getByLabel('普通下一站中文模板', {exact:true});
+  const nextEn = page.getByLabel('普通下一站英文模板', {exact:true});
+  const zh = page.getByLabel('AI 中文朗读文本', {exact:true});
+  const en = page.getByLabel('AI 英文朗读文本', {exact:true});
+  async function showSpeech() {
+    await sound.click();
+    await page.getByText('AI 朗读文本', {exact:true}).click();
+  }
+  await templates.click();
+  await nextZh.fill('即将到达{station}。{transfer}');
+  await showSpeech();
+  await expect(zh).toHaveValue('即将到达世纪大道。可换乘2号线，4号线，9号线。');
+  await zh.focus();
+  await zh.press('Control+Home');
+  await page.keyboard.insertText('各位乘客，');
+  const manual = '各位乘客，即将到达世纪大道。可换乘2号线，4号线，9号线。';
+  await expect(zh).toHaveValue(manual);
+  await scene.click();
+  await templates.click();
+  await expect(nextZh).toHaveValue('即将到达{station}。{transfer}');
+  await nextZh.fill('下一站是{station}。');
+  await nextEn.fill('Approaching {stationEn}.');
+  await page.reload();
+  await showSpeech();
+  await expect(zh).toHaveValue(manual);
+  await expect(en).toHaveValue(/^Approaching Century Avenue\./);
+  await zh.fill('');
+  await expect(zh).toHaveValue('');
+  await page.getByRole('button', { name:'恢复中文自动文案' }).click();
+  await expect(zh).toHaveValue(/^下一站是世纪大道。/);
+  await page.getByRole('button', { name:'不朗读英文' }).click();
+  await expect(en).toHaveValue('');
+  await page.getByRole('button', { name:'恢复英文自动文案' }).click();
+  await expect(en).toHaveValue(/^Approaching Century Avenue\./);
+});
+
+test('动画页直接提供箭头选色、可关闭的停顿和中文细字', async ({ page }) => {
   await page.goto('/');
   const animation = page.getByRole('tab', {name:'动画', exact:true});
   await animation.click();
@@ -66,7 +107,7 @@ test('动画页直接提供箭头选色、可关闭的停顿和试用细字', as
   await expect(duration).toHaveValue('1');
   await duration.fill('1.5');
   await duration.press('Tab');
-  const thin = page.getByRole('switch', {name:'中文细字（试用版）', exact:true});
+  const thin = page.getByRole('switch', {name:'中文细字', exact:true});
   await thin.click();
   await page.reload();
   await animation.click();
@@ -78,7 +119,7 @@ test('动画页直接提供箭头选色、可关闭的停顿和试用细字', as
   await pause.click();
   await expect(duration).toHaveValue('1.5');
   await page.getByLabel('样式线路', {exact:true}).selectOption('18');
-  await expect(thin).toHaveCount(0);
+  await expect(thin).toHaveAttribute('aria-checked', 'true');
 });
 
 test('6 号线连接处的中文点阵可变细，英文和背靠背屏的字形仍按原样绘制', async ({ page }) => {

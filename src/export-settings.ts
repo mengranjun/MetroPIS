@@ -1,8 +1,16 @@
 import type { ScreenScope, StudioState } from './model';
+import type { AiAudioLanguageMode } from './ai-audio-export';
 import { getAdaptiveVisualDuration } from './renderer';
 
+export interface AiVideoOptions {
+  separateWav: boolean;
+  includeVoice: boolean;
+  language: AiAudioLanguageMode;
+}
+
 export interface ExportSettings {
-  durationMode: 'adaptive' | 'custom';
+  durationMode: 'adaptive' | 'custom' | 'ai';
+  aiVideo?: AiVideoOptions;
   fps: number;
   bitrateMbps: number;
 }
@@ -16,6 +24,11 @@ export const EXPORT_LIMITS = {
 } as const;
 
 export function estimateExportDuration(state: StudioState, scope: ScreenScope, settings?: ExportSettings, audioSeconds = 0): number {
+  // Zero means the WAV is still pending. Never substitute the manual duration or cut the last frame short.
+  if (settings?.durationMode === 'ai') {
+    if (!Number.isFinite(audioSeconds) || audioSeconds <= 0) return 0;
+    return Math.max(1, Math.ceil(audioSeconds * settings.fps - 1e-9)) / settings.fps;
+  }
   const { min, max } = EXPORT_LIMITS.customDuration;
   const custom = Math.max(min, Math.min(max, Number.isFinite(state.duration) ? state.duration : 10));
   if (settings?.durationMode !== 'adaptive') return custom;

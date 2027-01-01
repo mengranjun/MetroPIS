@@ -1,7 +1,7 @@
 // 连接场景设置、画布预览、播放、项目存档和本地导出。
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, AudioLines, BookOpen, ChevronRight, CircleHelp, Download, FileUp, FolderOpen, Headphones, Info, Layers3, Package, PanelRight, MapPin, Save, SlidersHorizontal, X } from 'lucide-react';
-import { DEFAULT_STATE, getOrdinaryAnnouncementTemplates, buildMessageParts, getLine, getPreset, getRouteStations, getOrderedRouteStations, parseProject, selectPreset } from './data';
+import { DEFAULT_STATE, buildMessageParts, getLine, getPreset, getRouteStations, getOrderedRouteStations, parseProject, selectPreset } from './data';
 import { LED_WIDTHS, type OrdinaryAnnouncementTemplates, type ScreenScope, type StudioState, type Station } from './model';
 import { getAdaptiveVisualDuration, getScreenSize } from './renderer';
 import { SceneSettings } from './SceneSettings';
@@ -15,9 +15,10 @@ import { SceneInfo } from './SceneInfo';
 import { PlaybackBar } from './PlaybackBar';
 import { Screen } from './Screen';
 import { useStudioAction } from './useStudioAction';
-import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration } from './export-settings';
-import { formatExportFilename, getExportSubject, loadExportNaming, saveExportNaming, type ExportNamingConfig } from './export-naming';
+import { DEFAULT_EXPORT_SETTINGS, EXPORT_LIMITS, estimateExportDuration, type AiVideoOptions } from './export-settings';
+import { formatExportFilename, getExportSubject, loadExportNaming, pairedWavFilename, saveExportNaming, type ExportNamingConfig } from './export-naming';
 import { ExportNamingEditor } from './ExportNamingEditor';
+import { PairedDownloads, type ExportPair } from './PairedDownloads';
 import { saveBlob } from './download';
 import { advancePlayback, playbackPosition, createPreviewClock } from './playback';
 import { createVideoSource } from './video';
@@ -37,10 +38,13 @@ import { buildTimelineSegments, getTimelineDuration, getTimelinePosition, getTim
 import { getSceneAudioContext, prepareTimelinePlayback } from './timeline-audio';
 import { createPortableProjectPackage, PROJECT_PACKAGE_EXTENSION, readProjectPackage, restorePronunciationClips } from './project-package';
 
-import { getAiAudioNaming, resolveEffectiveLanguageMode, type AiAudioScope } from './ai-audio-export';
+import {
+  countAudibleAiItems, exportStandaloneAiAudio, filterVoiceProfiles, getAiAudioNaming, getAiAudioPreview,
+  getAiTimelineExportState, resolveEffectiveLanguageMode, type AiAudioExportResult, type AiAudioScope,
+} from './ai-audio-export';
 import { AiAudioExportDialog } from './AiAudioExportDialog';
 import { AiGenerationStatus, type AiGenerationProgress } from './AiGenerationStatus';
-import { getAiSpeechTexts } from './ai-speech';
+import { getAiSpeechTexts, getAiTemplates } from './ai-speech';
 import { getActiveVoiceProfiles, loadVoiceProfiles, subscribeToVoiceProfiles, type VoiceProfiles } from './voice-profiles';
 import type { VoiceEngineStatus } from './voice-clone';
 
@@ -171,6 +175,21 @@ export default function App() {
   const workbench = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const [exportSettings, setExportSettings] = useState(DEFAULT_EXPORT_SETTINGS);
+  const aiVideo: AiVideoOptions = (!IS_PAGES_BUILD && exportSettings.aiVideo) ||
+    { separateWav:false, includeVoice:state.sound && state.volume > 0, language:'both' };
+  const [exportPair, setExportPair] = useState<ExportPair | null>(null);
+  const [generatedSeconds, setGeneratedSeconds] = useState<number>();
+  const followAi = !timelineActive && exportSettings.durationMode === 'ai';
+  const aiVideoActive = exportOpen && (aiVideo.separateWav || followAi);
+  const exportVoices = useMemo(() => filterVoiceProfiles(voiceProfiles, aiVideo.language), [voiceProfiles, aiVideo.language]);
+  const aiVideoError = useMemo(() => {
+    if (!aiVideoActive) return '';
+    if (!exportVoices['zh-CN'] && !exportVoices['en-US']) return '请先为所选语种设置参考音色。';
+    const items = getAiAudioPreview(state, segments, projectTimeline.mode);
+    return countAudibleAiItems(items, exportVoices) > 0 ? '' : '所选语种没有可朗读的文案，请检查文本和分镜静音设置。';
+  }, [aiVideoActive, state, segments, projectTimeline.mode, exportVoices]);
+  const videoState = useMemo(() => !aiVideoActive ? state : timelineActive
+    ? getAiTimelineExportState(state) : { ...state, sound:true, volume:1 }, [aiVideoActive, timelineActive, state]);
   const [exportNaming, setExportNaming] = useState(loadExportNaming);
   const changeExportNaming = useCallback((next: ExportNamingConfig) => {
     setExportNaming(next);
@@ -205,6 +224,11 @@ export default function App() {
     ? { kind: 'queue', library: appliedLibrary, voices: voiceProfiles, pages: IS_PAGES_BUILD }
     : voiceEngine === 'clone' && !IS_PAGES_BUILD ? {kind:'clone', voices:voiceProfiles} : {kind:'system'},
     [audioFile, appliedLibrary, voiceProfiles, voiceEngine]);
+  const exportCheckSource = useMemo<CheckSource>(() => {
+    if (!aiVideoActive) return checkSource;
+    const language = resolveEffectiveLanguageMode(exportVoices, aiVideo.language);
+    return { kind:'clone', voices:exportVoices, onlyLanguage:language && language !== 'both' ? language : undefined };
+  }, [aiVideoActive, checkSource, exportVoices, aiVideo.language]);
   const mixedSceneQueue = Boolean(appliedLibrary?.aiSupplement?.[state.phase]);
   const useMixedQueue = timelineActive
     ? segments.some(segment => appliedLibrary?.aiSupplement?.[segment.phase]) : mixedSceneQueue;
@@ -214,6 +238,7 @@ export default function App() {
   const useClone = voiceEngine === 'clone' && !audioFile && !appliedQueue;
   const usePreparedVoice = useClone || useMixedQueue;
   const automaticSpeech = useMemo(() => getAiSpeechTexts({ ...state, aiSpeechText: undefined }), [state]);
+  const aiTemplates = useMemo(() => getAiTemplates(state), [state]);
   const voiceTrackInput = useMemo(() => {
     if (useMixedQueue && appliedLibrary) {
       if (!timelineActive) return JSON.stringify([state.sound, state.volume > 0, queueContextKey(appliedLibrary, liveQueueContext)]);
@@ -274,10 +299,18 @@ export default function App() {
   const playbackSound = timelineActive ? !timelineMuted : state.sound;
   const playbackVolume = timelineActive ? 1 : state.volume;
   const audioSeconds = audioMetadata && audioMetadata.file === activeAudioFile ? audioMetadata.seconds : 0;
+  const aiSeconds = generatedSeconds ?? (useClone && aiVideo.language === 'both' && !timelineActive ? readyScene?.seconds : undefined);
   const exportDuration = useMemo(() => {
     if (!exportOpen) return 0;
-    return timelineActive ? timelineDuration : estimateExportDuration(state, scope, exportSettings, audioSeconds);
-  }, [exportOpen, timelineActive, timelineDuration, state, scope, exportSettings, audioSeconds]);
+    if (timelineActive) return aiVideoActive ? generatedSeconds ?? getTimelineDuration(visualSchedule.segments) : timelineDuration;
+    return estimateExportDuration(videoState, scope, exportSettings, aiVideoActive ? aiSeconds : audioSeconds);
+  }, [exportOpen, timelineActive, timelineDuration, aiVideoActive, generatedSeconds, visualSchedule, aiSeconds,
+    videoState, scope, exportSettings, audioSeconds]);
+  const pendingAiDuration = followAi && !aiSeconds;
+  const durationTooLong = exportDuration > EXPORT_LIMITS.adaptiveDuration.max;
+  const canExportVideo = progress === null && !aiVideoError && !durationTooLong && (pendingAiDuration || exportDuration > 0);
+  const waitingForTimelineAudio = exportOpen && timelineActive && (aiVideoActive ? !generatedSeconds
+    : !timelineAudio && anyAudibleSegment() && (audioFile || appliedQueue || useClone || needsLocalSystemTrack));
   const scenePreviewDuration = useMemo(() => {
     if (!state.legacyAnnouncement || state.serviceHold || !state.legacyStageSeconds) return state.duration;
     const legacyDuration = Math.max(
@@ -398,7 +431,7 @@ export default function App() {
     return () => { active = false; unsubscribe(); };
   }, [applyVoiceProfiles]);
 
-  const checkVoiceService = !IS_PAGES_BUILD && (tab === 'sound' || aiAudioOpen);
+  const checkVoiceService = !IS_PAGES_BUILD && (tab === 'sound' || aiAudioOpen || aiVideoActive);
   useEffect(() => {
     if (!checkVoiceService) return;
     const abort = new AbortController();
@@ -590,7 +623,7 @@ export default function App() {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setPendingPreset(null); setFocus(null); setShowSources(false);
-      if (!abortRef.current) setExportOpen(false);
+      if (!abortRef.current) { setExportOpen(false); setExportPair(null); }
       if (!aiAudioBusyRef.current) setAiAudioOpen(false);
     };
     document.addEventListener('keydown', handler); return () => document.removeEventListener('keydown', handler);
@@ -982,11 +1015,13 @@ export default function App() {
         seek(0);
         setState(next.state);
         setProjectTimeline(nextTimeline);
-        setExportSettings(next.exportSettings ?? DEFAULT_EXPORT_SETTINGS);
+        const settings = next.exportSettings ?? DEFAULT_EXPORT_SETTINGS;
+        const localTiming = IS_PAGES_BUILD && settings.durationMode === 'ai';
+        setExportSettings(localTiming ? { ...settings, durationMode:'custom' } : settings);
         setAudioFile(next.audioFile);
         setVideoFile(next.videoFile);
         setAppliedQueue(next.queueApplied && next.library ? { library: next.library, file: null } : null);
-        tell('完整项目已载入。');
+        tell(localTiming ? '已载入项目。网页版无法生成 AI 报站，导出时长已改用手动秒数。' : '完整项目已载入。');
         return;
       }
       if (file.size > 4 * 1024 * 1024) throw new Error('项目文件过大。');
@@ -1005,15 +1040,30 @@ export default function App() {
     }
   }
   async function doExport() {
-    if (timelineActive && !segments.length) return;
+    if (abortRef.current || !canExportVideo) return;
     cancelVoicePreparation();
     setPlaying(false); window.speechSynthesis?.cancel(); audioRef.current?.pause();
     const controller = new AbortController(); abortRef.current = controller; setProgress(0);
+    setExportStage('正在准备导出…');
     try {
       let exportAudio=sceneAudioFile;
       let exportTimeline: readonly TimelineSegment[] | undefined;
+      let aiTrack: AiAudioExportResult | undefined;
       let warning = '';
-      if (timelineActive) {
+      // Build the track once. The video, companion WAV and timeline all share the same take.
+      if (aiVideoActive) {
+        aiTrack = await exportStandaloneAiAudio({
+          state, segments, scope:projectTimeline.mode, languageMode:aiVideo.language, timingMode:'aligned',
+          cooldown, gapSeconds:0, profiles:voiceProfiles, serviceConfigured:voiceStatus.configured,
+          naming:exportNaming, now:exportTimestamp, signal:controller.signal,
+          onProgress:reportVoiceProgress, onMixing:showVoiceMixing,
+          onStatus:(configured, message) => setVoiceStatus({ configured, status:configured ? 'ready' : 'unavailable', message }),
+        });
+        controller.signal.throwIfAborted();
+        setGeneratedSeconds(aiTrack.seconds);
+        exportAudio = aiVideo.includeVoice ? aiTrack.file : null;
+        exportTimeline = aiTrack.timeline;
+      } else if (timelineActive) {
         setExportStage('正在准备分镜音轨');
         const track = reusableTrack(timelineAudio) ?? await prepareTrack(controller.signal, setExportStage);
         exportAudio = track?.file ?? null;
@@ -1027,18 +1077,36 @@ export default function App() {
       } else if(appliedQueue&&state.sound){setExportStage('正在准备当前场景音源');exportAudio=resolveAudioQueue(appliedQueue.library.queue,liveQueueContext).length?await renderAudioQueue(appliedQueue.library.assets,appliedQueue.library.queue,controller.signal,undefined,liveQueueContext):null;}
       setVoiceProgress(null);
       const { exportVideo } = await import('./export');
-      const blob = await exportVideo({ state: { ...state }, timeline: exportTimeline,
-        scope, audioFile:exportAudio, videoFile, settings:exportSettings, loopAudio: usePreparedVoice ? false : undefined,
+      const blob = await exportVideo({ state: videoState, timeline: exportTimeline, aiAudioSeconds:aiTrack?.seconds,
+        scope, audioFile:exportAudio, videoFile, settings:exportSettings, loopAudio: aiTrack || usePreparedVoice ? false : undefined,
         signal: controller.signal, onProgress: (value, stage) => { setProgress(value); setExportStage(stage); } });
-      saveBlob(blob, formatExportFilename(videoNaming));
+      controller.signal.throwIfAborted();
+      const videoFilename = formatExportFilename(videoNaming);
+      if (aiVideo.separateWav && aiTrack) {
+        const video = new File([blob], videoFilename, { type:blob.type });
+        const audio = new File([aiTrack.file], pairedWavFilename(videoFilename), { type:'audio/wav' });
+        const videoSeconds = exportTimeline ? getTimelineDuration(exportTimeline)
+          : estimateExportDuration(videoState, scope, exportSettings, aiTrack.seconds);
+        setExportPair({ video, audio, videoSeconds, audioSeconds:aiTrack.seconds, includeVoice:aiVideo.includeVoice });
+        saveBlob(video, video.name);
+        saveBlob(audio, audio.name);
+        return;
+      }
+      saveBlob(blob, videoFilename);
       tell(`${VIDEO_EXPORT_FORMAT} 已生成并开始下载${warning ? `。${warning}` : ''}`); setExportOpen(false);
     } catch (err) { tell(controller.signal.aborted ? '已取消导出' : err instanceof Error ? err.message : '导出失败'); }
-    finally { setVoiceProgress(null); setProgress(null); abortRef.current = null; }
+    finally { setVoiceProgress(null); setGeneratedSeconds(undefined); setProgress(null); abortRef.current = null; }
+  }
+  function closeVideoExport() {
+    if (abortRef.current) return;
+    setExportPair(null);
+    setExportOpen(false);
   }
   const scopeNames: Record<ScreenScope,string> = { all:'整组屏幕', overdoor:'车门 / 车窗上方', gangway:'车厢连接处', tv:'车门旁电视',backToBack:'立柱背靠背显示屏' };
   const videoNaming = {
     ...getExportSubject(state), config: exportNaming, kind: 'video' as const, mode: projectTimeline.mode,
     extension: VIDEO_EXPORT_FORMAT, scope, scopeName: scopeNames[scope], now: exportTimestamp,
+    typeLabelOverride: aiVideo.separateWav ? '报站' : undefined,
   };
   const voiceGenerationNotice = voiceProgress && <AiGenerationStatus progress={voiceProgress} onCancel={() => {
     if (abortRef.current) abortRef.current.abort();
@@ -1080,6 +1148,7 @@ export default function App() {
   }
   function openVoiceSettings() {
     setAiAudioOpen(false);
+    setExportOpen(false);
     if (mobileLayout) changeMobileView('settings');
     setSoundVisited(true);
     setTab('sound');
@@ -1184,7 +1253,7 @@ export default function App() {
             </>}
             {!timelineActive && <details className="advanced-panel display-options">
               <summary>AI 朗读文本</summary>
-              <p className="inline-note">当前是「{state.phase === 'next' ? '下一站' : '到站'}」阶段。这里的文字只用于 AI 朗读，随项目自动保存。</p>
+              <p className="inline-note">当前为「{state.phase === 'next' ? '下一站' : '到站'}」。可直接修改下方文字，改过的语种只用于 AI 朗读，不再跟随模板。清空即静音。</p>
               {(['zh-CN', 'en-US'] as const).map(language => {
                 const chinese = language === 'zh-CN';
                 const name = chinese ? '中文' : '英文';
@@ -1192,11 +1261,14 @@ export default function App() {
                 const value = state.aiSpeechText?.[key];
                 const label = `AI ${name}朗读文本`;
                 return <div key={language} className="ai-speech-entry">
-                  <Field label={label}>
-                    <textarea aria-label={label} rows={3} maxLength={2000} value={value ?? ''}
-                      placeholder={value === '' ? `当前不朗读${name}` : automaticSpeech[language] || '自动文案为空'}
-                      onChange={event => editAiSpeechText(key, event.target.value || undefined)}/>
-                  </Field>
+                  <label className="field">
+                    <span className="field-label">{label}<span className="count">
+                      {value === undefined ? '跟随模板' : value.trim() ? '已单独修改' : '已静音'}
+                    </span></span>
+                    <textarea aria-label={label} rows={3} maxLength={2000} value={value ?? automaticSpeech[language]}
+                      placeholder={value === '' ? `当前不朗读${name}` : '自动文案为空'}
+                      onChange={event => editAiSpeechText(key, event.target.value)}/>
+                  </label>
                   <div className="ai-speech-actions">
                     <button type="button" className="text-button" disabled={value === undefined} onClick={() => editAiSpeechText(key)}>
                       恢复{name}自动文案
@@ -1210,9 +1282,9 @@ export default function App() {
             </details>}
             <AnnouncementTemplateEditor title="编辑 AI 普通报站模板" prefix="AI"
               note={timelineActive
-                ? '连续报站按各分镜的车站和阶段套用模板。按运营车型自动保存，留空的语言静音。'
-                : '普通站按运营车型和报站阶段套用模板。模板自动保存，留空的语言静音。'}
-              getValue={key => state.aiSpeechTemplates?.[preset.id]?.[key] ?? getOrdinaryAnnouncementTemplates(state)[key]}
+                ? '连续报站按各分镜的车站和阶段套用模板。未修改的栏位跟随「线路车型」中的普通报站文案。'
+                : '默认跟随「线路车型」中的普通报站文案。修改后只影响本车型的 AI 报站，留空即静音。上方手改的朗读全文优先。'}
+              getValue={key => aiTemplates[key]}
               onEdit={editAiTemplate} onReset={resetAiTemplates}/>
             {voiceEngine === 'clone' && !usePreparedVoice && <p className="inline-note">当前使用导入音源或已应用队列。移除当前音源即可使用 AI 自动播报。</p>}
             {usePreparedVoice && <>
@@ -1323,52 +1395,73 @@ export default function App() {
     </div>}
     {pendingPreset && <RouteChangeDialog state={selectPreset(state, pendingPreset)} segments={segments} panelRef={dialog}
       onCancel={() => setPendingPreset(null)} onKeep={() => switchProjectRoute(false)} onRebuild={() => switchProjectRoute(true)}/>}
-    {exportOpen && <div className="modal-backdrop" onClick={() => { if (progress === null) setExportOpen(false); }}>
+    {exportOpen && <div className="modal-backdrop" onClick={closeVideoExport}>
       <section ref={dialog} role="dialog" aria-modal="true" aria-label="导出视频" className="export-modal" onClick={e => e.stopPropagation()}>
         <div className="modal-heading">
-          <h2>导出报站视频</h2>
-          <button className="icon-button" aria-label="关闭导出" onClick={() => setExportOpen(false)} disabled={progress !== null}><X size={20}/></button>
+          <h2>{exportPair ? '视频和 AI 音频已生成' : '导出报站视频'}</h2>
+          <button className="icon-button" aria-label="关闭导出" onClick={closeVideoExport} disabled={progress !== null}><X size={20}/></button>
         </div>
-        {voiceGenerationNotice && <div className="ai-generation-in-dialog">{voiceGenerationNotice}</div>}
+        {exportPair ? <PairedDownloads pair={exportPair} onBack={() => setExportPair(null)} onClose={closeVideoExport}/> : <>
         <div className="export-mini"><Screen state={previewState} time={previewTime} scope={scope} video={video}/></div>
         <Suspense fallback={<p role="status">正在载入导出设置…</p>}>
           <VideoExportOptions busy={progress !== null} scope={scope} setScope={setScope} scopeNames={scopeNames}
             timelineActive={timelineActive} exportSettings={exportSettings} setExportSettings={setExportSettings}
+            ai={aiVideo}
             duration={state.duration} onDuration={duration => update({duration})}/>
         </Suspense>
-        <ExportNamingEditor {...videoNaming} onChange={changeExportNaming} disabled={progress !== null}/>
+        {aiVideoActive && !aiVideoError && <p className="export-note">
+          本次使用{[exportVoices['zh-CN']?.name, exportVoices['en-US']?.name].filter(Boolean).join('、')}，不混入导入音源或队列。
+        </p>}
+        <ExportNamingEditor {...videoNaming} paired={aiVideo.separateWav} onChange={changeExportNaming} disabled={progress !== null}/>
         {timelineActive && <Suspense fallback={<p role="status">正在检查分镜…</p>}>
-          <TimelinePreflight state={state} segments={segments} source={checkSource} onJump={onJump} exporting busy={progress !== null}/>
+          <TimelinePreflight state={videoState} segments={segments} source={exportCheckSource}
+            onJump={onJump} exporting busy={progress !== null}/>
         </Suspense>}
         <div className="export-facts">
-          <span>{IS_PAGES_BUILD ? 'WebM · 浏览器录制' : 'MP4 · H.264'}</span>
+          <span>{IS_PAGES_BUILD ? 'WebM · 浏览器录制' : aiVideo.separateWav ? 'MP4 + WAV' : 'MP4 · H.264'}</span>
           <span>{getScreenSize(scope,state).width} × {getScreenSize(scope,state).height}</span>
-          <span>{timelineActive && !timelineAudio && anyAudibleSegment() && (audioFile || appliedQueue || useClone || needsLocalSystemTrack) ? '音轨准备前至少 ' : !timelineActive && exportSettings.durationMode === 'adaptive' ? '约 ' : ''}{Number(exportDuration.toFixed(2))} 秒 · {exportSettings.fps} FPS</span>
+          <span>{pendingAiDuration ? 'AI 合成后确定时长' : <>
+            {waitingForTimelineAudio ? '音轨准备前至少 ' : !timelineActive && exportSettings.durationMode === 'adaptive' ? '约 ' : ''}
+            {Number(exportDuration.toFixed(2))} 秒</>} · {exportSettings.fps} FPS</span>
         </div>
         <p className="export-note">
           {!timelineActive && exportSettings.durationMode === 'adaptive' && <>文字滚动一遍，启用的音源也播完一遍。<br/></>}
-          {timelineActive ? segments.length ? `${segments.length} 个分镜，按顺序录制。${!anyAudibleSegment() ? '本次静音导出。' : needsLocalSystemTrack ? '使用本地系统语音，合成后按实际播报时长录制。' : audioFile || appliedQueue || useClone ? '音轨按各段设置混合。' : '本次静音导出。'}` : '请先添加至少一个分镜。'
-            : useClone && state.sound ? '导出时生成 AI 音轨。自适应时长按完整音轨计算。' : state.sound&&appliedQueue
+          {aiVideoActive ? <>
+            {aiVideo.includeVoice ? '视频保留 AI 报站声。' : '视频不含音轨。'}
+            {aiVideo.separateWav && (timelineActive ? 'WAV 按分镜对齐，保留静音段和冷却时间。'
+              : exportSettings.durationMode === 'custom' ? 'WAV 保留整段报站，手动秒数仅限制视频。' : 'WAV 保留整段报站。')}
+          </> : timelineActive ? segments.length ? `${segments.length} 个分镜，按顺序录制。${!anyAudibleSegment() ? '本次静音导出。' : needsLocalSystemTrack ? '使用本地系统语音，合成后按实际播报时长录制。' : audioFile || appliedQueue || useClone ? '音轨按各段设置混合。' : '本次静音导出。'}` : '请先添加至少一个分镜。'
+            : useClone && state.sound ? '导出时生成 AI 音轨。' : state.sound&&appliedQueue
             ? `${phaseQueueName} · ${activeAudioFile?`包含音频：${activeAudioFile.name}`:queueAudio.status==='empty'?'无可用片段，静音导出':'导出前会准备当前站音源'}`
             : state.sound && activeAudioFile ? `包含音频：${activeAudioFile.name}` : '静音导出'}
           <br/>{scope === 'all' || scope === 'tv'
             ? '含电视视频，实时录制期间请保持页面在前台。'
             : '优先逐帧生成。若浏览器改用实时录制，请保持页面在前台。'}
         </p>
-        {exportDuration > EXPORT_LIMITS.adaptiveDuration.max && <p className="error-note" role="alert">自适应时长超过 20 分钟。请提高滚动速度或选择自定义时长。</p>}
+        {durationTooLong && <p className="error-note" role="alert">时长超过 20 分钟，请缩短报站内容或调整导出时长。</p>}
         {IS_PAGES_BUILD ? <p className="export-note">网页直接下载 WebM。需要 MP4 时可使用本地版。</p>
           : !backend && <p className="error-note">尚未检测到 FFmpeg，导出前将重新检查本地服务。</p>}
-        {progress !== null && !voiceProgress && <div className="export-progress" role="progressbar" aria-label={exportStage} aria-valuenow={Math.round(progress*100)}><div><span style={{width:`${progress*100}%`}}/></div><p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p></div>}
-        <div className="modal-actions">
-          {!voiceProgress && progress === null && <button className="text-button modal-action-start" type="button"
-            onClick={() => openAiAudioExport()}><AudioLines size={15} aria-hidden="true"/>仅导出 AI 音频</button>}
-          {!voiceProgress && <button className="button secondary" onClick={() => {if (progress !== null) abortRef.current?.abort(); else setExportOpen(false);}}>
-            {progress === null ? '返回' : '取消导出'}
-          </button>}
-          <button className="button primary" disabled={progress !== null || exportDuration <= 0 || exportDuration > EXPORT_LIMITS.adaptiveDuration.max} onClick={() => void doExport()}>
-            <Download size={16}/>{progress !== null ? '正在生成…' : `生成 ${VIDEO_EXPORT_FORMAT}`}
-          </button>
+        <div className="modal-actions video-export-actions">
+          {voiceGenerationNotice ?? (progress !== null ? <>
+            <div className="export-progress" role="progressbar" aria-label={exportStage} aria-valuenow={Math.round(progress*100)}>
+              <div><span style={{width:`${progress*100}%`}}/></div>
+              <p>{exportStage}<strong>{Math.round(progress*100)}%</strong></p>
+            </div>
+            <button className="button secondary" onClick={() => abortRef.current?.abort()}>取消导出</button>
+          </> : <>
+            {aiVideoError && <div className="ai-export-status-row">
+              <span className="error-note" role="alert">{aiVideoError}</span>
+              <button className="text-button" type="button" onClick={openVoiceSettings}>前往声音设置</button>
+            </div>}
+            <button className="text-button modal-action-start" type="button"
+              onClick={() => openAiAudioExport()}><AudioLines size={15} aria-hidden="true"/>仅导出 AI 音频</button>
+            <button className="button secondary" onClick={closeVideoExport}>返回</button>
+            <button className="button primary" disabled={!canExportVideo} onClick={() => void doExport()}>
+              <Download size={16}/>{aiVideo.separateWav ? '生成 MP4 + WAV' : `生成 ${VIDEO_EXPORT_FORMAT}`}
+            </button>
+          </>)}
         </div>
+        </>}
       </section>
     </div>}
     {aiAudioOpen && <AiAudioExportDialog state={state} segments={segments} initialScope={aiAudioInitialScope} cooldown={cooldown}

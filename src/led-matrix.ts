@@ -70,41 +70,55 @@ interface LampLight {
   contrast?: number;
 }
 
-/** 只调正在发光的灯点。保持 RGB 比例，纯红等已满量程的颜色用同色光晕表现增亮。 */
-export function setLampLight(ctx: Ctx, grid: Grid, light: LampLight) {
+function scaleLight(color: string, factor: number) {
+  if (factor === 1) return color;
+  const rgb = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
+  const gain = Math.min(factor, 255 / Math.max(1, ...rgb));
+  return '#' + rgb.map(channel => Math.round(channel * gain).toString(16).padStart(2, '0')).join('');
+}
+
+// Increase coverage of the bright cores against the unlit board. Leave a gap
+// even on dense matrices, and never change the pitch or number of lamps.
+export function litGrid(grid: Grid, contrast: number = LED_LEVEL.default) {
+  if (contrast <= 100) return grid;
+  const radius = grid.radius + (grid.pitch * .49 - grid.radius) * (contrast / 100 - 1);
+  return { ...grid, radius };
+}
+
+/** 保留 RGB 比例。纯红等颜色已达通道上限时，用同色光晕增亮，保留车型原有的晕光。 */
+export function fillLamps(ctx: Ctx, grid: Grid, light: LampLight) {
   const brightness = (light.brightness ?? LED_LEVEL.default) / 100;
   const contrast = (light.contrast ?? LED_LEVEL.default) / 100;
-  let color = light.color;
-  if (brightness !== 1) {
-    const rgb = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
-    const gain = Math.min(brightness, 255 / Math.max(1, ...rgb));
-    color = '#' + rgb.map(channel => Math.round(channel * gain).toString(16).padStart(2, '0')).join('');
-  }
+  if (!brightness || !contrast) return;
+  const color = scaleLight(light.color, brightness * Math.max(1, contrast));
+  const alpha = Math.min(1, contrast);
+  ctx.save();
   ctx.fillStyle = color;
-  const boost = Math.max(0, brightness - 1);
-  if (light.glow || boost) {
-    ctx.shadowColor = light.glow && !boost ? light.glow : color;
-    ctx.shadowBlur = grid.pitch * (light.glow ? .85 : .7);
-    if (!light.glow) ctx.shadowColor = color + Math.round(boost * 255).toString(16).padStart(2, '0');
+  if (brightness > 1) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur = grid.pitch * .7;
+    ctx.globalAlpha = alpha * (brightness - 1);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'transparent';
   }
-  // Low contrast blends the lit lamps into the unlit board. High contrast gives
-  // their solid cores more coverage even after video downsampling, without merging dots.
-  ctx.globalAlpha = brightness === 0 ? 0 : Math.min(1, contrast);
-  if (contrast <= 1) return grid;
-  const radius = Math.min(grid.pitch * .49, grid.radius * Math.sqrt(contrast));
-  return { ...grid, radius };
+  ctx.globalAlpha = alpha;
+  if (light.glow) {
+    ctx.shadowColor = scaleLight(light.glow, brightness);
+    ctx.shadowBlur = grid.pitch * .85;
+  }
+  ctx.fill();
+  ctx.restore();
 }
 
 export function drawLampMatrix(ctx: Ctx, mask: Ctx, grid: Grid, light: LampLight) {
   const { cols, rows } = grid;
   drawUnlitBoard(ctx, grid);
   const pixels = mask.getImageData(0, 0, cols, rows).data;
-  ctx.save();
-  const lit = setLampLight(ctx, grid, light);
+  const lit = litGrid(grid, light.contrast);
   ctx.beginPath();
   for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
     if (pixels[(row * cols + col) * 4 + 3] >= LED_INK_THRESHOLD) lamp(ctx, lit, col, row);
   }
-  ctx.fill();
-  ctx.restore();
+  fillLamps(ctx, grid, light);
 }

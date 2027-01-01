@@ -11,6 +11,9 @@
   margin-left: 12px;
 }
 .export-naming-panel[open] .export-naming-summary-preview { display: none; }
+@media (min-width: 530px) {
+  .export-naming-summary-preview:has(br) { display: inline-block; vertical-align: top; max-width: calc(100% - 10em); }
+}
 .export-naming-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

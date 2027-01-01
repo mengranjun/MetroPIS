@@ -103,6 +103,37 @@ test('custom LED arrow dots retain their color and face the physical door direct
   ]);
 });
 
+test('加宽的水平箭头底边受点阵高度限制，向下箭头为窄屏文字留位', async ({page}) => {
+  await page.goto('/');
+  const rows = await page.evaluate(async () => {
+    const { DEFAULT_STATE } = await import('/src/data.ts');
+    const { renderScreen } = await import('/src/renderer.ts');
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', {willReadFrequently:true})!;
+    return [
+      {presetId:'06C04', x:151, y:35, pitch:4.2, height:40, width:32},
+      {presetId:'06C04', x:151, y:35, pitch:4.2, height:40, width:40},
+      {presetId:'09A02', x:48, y:24, pitch:7, height:24, width:40},
+      {presetId:'06C02', x:57, y:34, pitch:110/16, height:16, width:40},
+    ].map(({presetId,x,y,pitch,height,width}) => {
+      renderScreen(canvas, {...DEFAULT_STATE, presetId, gangwayWidth:720, customMessage:'田田田田',
+        arrowPosition:'both', arrowMode:'steady', arrowColor:'#00ff00', ledTextColor:'#ff0000', arrowHeadWidth:width}, 0, 'gangway');
+      const pixels = ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      let text = 0;
+      const section = new Map<number, number>();
+      for (let row=0; row<height; row++) for (let col=0; col<42; col++) {
+        const i = 4 * (Math.floor(y + (row+.5)*pitch) * canvas.width + Math.floor(x + (col+.5)*pitch));
+        if (pixels[i] === 255 && pixels[i+1] === 0) text++;
+        if (pixels[i] || pixels[i+1] !== 255) continue;
+        const depth = presetId === '06C02' ? row : col;
+        section.set(depth, (section.get(depth) ?? 0) + 1);
+      }
+      return [Math.max(...section.values()),text>0];
+    });
+  });
+  expect(rows).toEqual([[32,true],[40,true],[24,true],[32,true]]);
+});
+
 test('a narrow dual LED reserves the custom arrow width only on selected sides', async ({ page }) => {
   await page.goto('/');
   const pixels = await page.evaluate(async () => {

@@ -284,3 +284,8 @@ export function formatExportFilename(input: FormatExportFilenameInput): string {
 
   return renderFilename(template, DEFAULT_EXPORT_NAMING[templateKey], values, safeExt);
 }
+
+// Derive the companion name after sanitising and shortening the video name, even for custom templates.
+export function pairedWavFilename(videoFilename: string) {
+  return videoFilename.replace(/\.[^.]+$/, '.wav');
+}

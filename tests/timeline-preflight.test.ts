@@ -30,6 +30,7 @@ describe('continuous export checks', () => {
     const template = { ...state, aiSpeechTemplates: { [state.presetId]: { nextEn: '' } }, aiSpeechText: { nextZh: '' } };
     expect(checkTimeline(template, [segment], {kind:'clone', voices:{}}).map(item=>item.code)).toEqual(['voice-zh-CN']);
     expect(checkTimeline(state, [segment], {kind:'clone', voices:profile})).toEqual([]);
+    expect(checkTimeline(state, [segment], {kind:'clone', voices:{'zh-CN':true}, onlyLanguage:'zh-CN'})).toEqual([]);
   });
   it('flags complete recordings with no stop restriction for the actual phase, not unneeded languages', () => {
     const scenes = [segment, { ...segment, id: 'arrival', phase: 'arriving' as const }];

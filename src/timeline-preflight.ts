@@ -10,7 +10,7 @@ import { getSceneAudioContext } from './timeline-audio';
 import type { VoiceLanguage } from './voice-profiles';
 
 type Voices = Partial<Record<VoiceLanguage, unknown>>;
-export type CheckSource = { kind: 'recording' | 'system' } | { kind: 'clone'; voices: Voices } |
+export type CheckSource = { kind: 'recording' | 'system' } | { kind: 'clone'; voices: Voices; onlyLanguage?: VoiceLanguage } |
   { kind: 'queue'; library: AudioLibraryState; voices: Voices; pages?: boolean };
 export type TimelineIssue = { code: string; title: string; indices: number[] };
 
@@ -43,7 +43,10 @@ export function checkTimeline(state: StudioState, segments: readonly TimelineSeg
     if (!scene.sound || scene.volume <= 0) continue;
     if (source.kind === 'clone') {
       const texts = getAiSpeechTexts(scene);
-      for (const language of ['zh-CN','en-US'] as const) if (texts[language]) checkVoice(language, index);
+      for (const language of ['zh-CN','en-US'] as const) {
+        if (source.onlyLanguage && source.onlyLanguage !== language) continue;
+        if (texts[language]) checkVoice(language, index);
+      }
     } else if (source.kind === 'queue') {
       const context = getSceneAudioContext(scene);
       const { steps } = buildQueueSteps(source.library, context);

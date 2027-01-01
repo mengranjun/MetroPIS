@@ -27,6 +27,8 @@ export type AiAudioExportResult = {
   seconds: number;
   segmentCount: number;
   skippedCount: number;
+  /** Aligned video must use these same segment boundaries, including audio extensions and cooldown. */
+  timeline?: TimelineSegment[];
 };
 
 export const MAX_AI_AUDIO_GAP_SECONDS = 30;
@@ -205,7 +207,8 @@ export async function exportStandaloneAiAudio({
     );
     if (!rendered.file) throw new Error('当前分镜没有可导出的 AI 播报内容。');
     const file = new File([rendered.file], filename, { type: 'audio/wav' });
-    return { file, filename, seconds: getTimelineDuration(rendered.schedule.segments), segmentCount: active.length, skippedCount };
+    return { file, filename, seconds: getTimelineDuration(rendered.schedule.segments), timeline: rendered.schedule.segments,
+      segmentCount: active.length, skippedCount };
   }
 
   const safeGap = Number.isFinite(gapSeconds) ? Math.max(0, Math.min(MAX_AI_AUDIO_GAP_SECONDS, gapSeconds)) : 0;

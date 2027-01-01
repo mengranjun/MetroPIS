@@ -12,7 +12,7 @@ vi.mock('../src/renderer', () => ({
   getAdaptiveVisualDuration: visualDuration,
 }));
 vi.mock('../src/video', () => ({ createVideoSource: loadVideo }));
-import { exportVideo } from '../src/export';
+import { estimateExportDuration, exportVideo } from '../src/export';
 
 const state: StudioState = { ...DEFAULT_STATE, presetId: '06C02', duration: 0.01, sound: false, volume: 0.5, loop: false };
 const healthChecks = IS_PAGES_BUILD ? 0 : 1;
@@ -70,6 +70,35 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('browser export lifecycle', () => {
+  it('follows the complete AI take, including very short clips, and does not wait for the display', () => {
+    visualDuration.mockReturnValue(82);
+    const settings = { durationMode:'ai' as const, fps:25, bitrateMbps:4 };
+    const duration = (s: number) => estimateExportDuration({ ...state, duration:45 }, 'gangway', settings, s);
+    expect(duration(0)).toBe(0);
+    expect(duration(Infinity)).toBe(0);
+    expect(duration(.12)).toBe(.12);
+    expect(duration(2.401)).toBe(2.44);
+    expect(duration(126.8)).toBe(126.8);
+    expect(visualDuration).not.toHaveBeenCalled();
+  });
+
+  it('does not silently fall back to manual seconds when the generated clip is missing', async () => {
+    await expect(exportVideo({ state, scope:'gangway', settings:{durationMode:'ai', fps:25, bitrateMbps:4},
+      onProgress() {} })).rejects.toThrow(/AI 报站音频/);
+    expect(canvas.captureStream).not.toHaveBeenCalled();
+  });
+
+  it('retains AI timing even when the paired video has no audio stream', async () => {
+    visualDuration.mockReturnValue(.4);
+    const exporting = exportVideo({
+      state:{ ...state, sound:true }, scope:'gangway', aiAudioSeconds:1.12,
+      settings:{durationMode:'adaptive', fps:25, bitrateMbps:4}, onProgress() {},
+    });
+    await vi.advanceTimersByTimeAsync(1200);
+    await exporting;
+    expect(render.mock.calls.at(-1)![2]).toBe(1.12);
+    expect(canvas.captureStream.mock.results[0].value.addTrack).not.toHaveBeenCalled();
+  });
   it('honors an already cancelled signal before contacting the server', async () => {
     const controller = new AbortController();
     controller.abort();

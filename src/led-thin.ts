@@ -25,7 +25,7 @@ interface ThinLedText {
 interface ThinLedLayoutOptions {
   maxWidth?: number;
   widthReferenceHeight?: number;
-  nativeDual?: boolean;
+  style?: '09A02' | '10A02-back';
 }
 
 const glyphCache = new Map<string, Glyph>();
@@ -132,7 +132,7 @@ function fitGlyphRows(glyph: Glyph, height: number, ideograph: boolean): number[
   const first = glyph.rows.findIndex(Boolean);
   let last = glyph.rows.length - 1;
   while (last > first && !glyph.rows[last]) last--;
-  // 旧式单行字模上下对齐，短笔画和标点保留原位置。双行屏始终使用完整字框。
+  // 10A02 背靠背屏原有字模上下对齐，短笔画和标点保留原位置。
   if (!ideograph || first < 0 || last - first < 3) {
     glyph.rows.forEach((bits, index) => {
       const start = Math.floor(index * height / NATIVE_ROWS);
@@ -159,38 +159,38 @@ function fitGlyphRows(glyph: Glyph, height: number, ideograph: boolean): number[
 
 // Map lit points once, then join only neighbours that form a stroke. Copying
 // whole columns would fatten verticals and fill small counters in 嘉、路、曹.
-function fitDualGlyph(character: string, glyph: Glyph, columns: number, height: number) {
+function fitThinGlyph(character: string, glyph: Glyph, columns: number, height: number) {
+  // A scaled single-line glyph can span more than 32 lamps. Never pack its output into a JS bit mask.
+  const pixels = new Uint8Array(columns * height);
   // Keep punctuation at its original size and on the baseline, including
   // the four-by-four hollow stop. It should not widen with Han characters.
   if (SMALL_MARK.test(character) && columns >= 6 && height >= NATIVE_ROWS) {
-    const rows = Array<number>(height).fill(0);
     const offset = Math.floor((columns - 6) / 2);
     glyph.rows.forEach((bits, y) => {
-      rows[height - NATIVE_ROWS + y] = (bits >> 6) << (columns - 6 - offset);
+      for (let x = 0; x < 6; x++) {
+        if (bits & (1 << (NATIVE_ROWS - 1 - x))) pixels[(height - NATIVE_ROWS + y) * columns + offset + x] = 1;
+      }
     });
-    return rows;
+    return pixels;
   }
   const size = Math.min(columns, height) >= 16 ? 16 : 14;
   const strike = IDEOGRAPH.test(character) && columns >= 14 && height >= 14
     ? readStrike(character, size) : undefined;
-  if (strike && columns === size && height === size) return strike;
   const source = strike ?? glyph.rows;
   const stride = strike ? size : NATIVE_ROWS;
   const width = strike ? size : SMALL_MARK.test(character) ? 6 : glyph.width;
-  const rows = Array<number>(height).fill(0);
   const lit = (x: number, y: number) => x >= 0 && x < width && y < source.length && (source[y] & (1 << (stride - 1 - x)));
   const mapX = (x: number) => Math.round(x * (columns - 1) / Math.max(1, width - 1));
   const mapY = (y: number) => Math.round(y * (height - 1) / Math.max(1, source.length - 1));
   for (let y = 0; y < source.length; y++) for (let x = 0; x < width; x++) {
     if (!lit(x, y)) continue;
     const left = mapX(x), top = mapY(y);
-    const bit = 1 << (columns - 1 - left);
-    rows[top] |= bit;
+    pixels[top * columns + left] = 1;
     if (lit(x + 1, y)) {
-      for (let dx = 1; dx < mapX(x + 1) - left; dx++) rows[top] |= bit >> dx;
+      for (let dx = 1; dx < mapX(x + 1) - left; dx++) pixels[top * columns + left + dx] = 1;
     }
     if (lit(x, y + 1)) {
-      for (let r = top + 1; r < mapY(y + 1); r++) rows[r] |= bit;
+      for (let r = top + 1; r < mapY(y + 1); r++) pixels[r * columns + left] = 1;
     } else {
       // A diagonal is a stroke only if it is not the corner of an L.
       for (const next of [x - 1, x + 1]) {
@@ -198,18 +198,33 @@ function fitDualGlyph(character: string, glyph: Glyph, columns: number, height: 
         const dx = mapX(next) - left, dy = mapY(y + 1) - top;
         const steps = Math.max(Math.abs(dx), dy);
         for (let i = 1; i < steps; i++) {
-          rows[top + Math.round(i * dy / steps)] |= 1 << (columns - 1 - left - Math.round(i * dx / steps));
+          pixels[(top + Math.round(i * dy / steps)) * columns + left + Math.round(i * dx / steps)] = 1;
         }
       }
     }
   }
-  return rows;
+  return pixels;
+}
+
+function fitPhotoGlyph(glyph: Glyph, columns: number, height: number, ideograph: boolean) {
+  const pixels = new Uint8Array(columns * height);
+  const snap = ideograph && columns > glyph.width ? Math.round : Math.floor;
+  fitGlyphRows(glyph, height, ideograph).forEach((bits, row) => {
+    for (let col = 0; col < glyph.width; col++) {
+      if (!(bits & (1 << (NATIVE_ROWS - 1 - col)))) continue;
+      const start = snap(col * columns / glyph.width);
+      const end = snap((col + 1) * columns / glyph.width);
+      pixels.fill(1, row * columns + start, row * columns + Math.max(start + 1, end));
+    }
+  });
+  return pixels;
 }
 
 export function thinLedText(message: string, height: number, {
-  maxWidth = Infinity, widthReferenceHeight = height, nativeDual = false,
+  maxWidth = Infinity, widthReferenceHeight = height, style = '09A02',
 }: ThinLedLayoutOptions = {}): ThinLedText {
-  const key = `${nativeDual}/${height}/${widthReferenceHeight}/${maxWidth}/${message}`;
+  const reference = style === '09A02';
+  const key = `${style}/${height}/${widthReferenceHeight}/${maxWidth}/${message}`;
   const cached = layoutCache.get(key);
   if (cached) return cached;
   const source = message.normalize('NFC');
@@ -218,12 +233,12 @@ export function thinLedText(message: string, height: number, {
   const glyphs = characters.map(character => {
     const glyph = readGlyph(character);
     const ideograph = IDEOGRAPH.test(character);
-    const width = nativeDual && SMALL_MARK.test(character) ? 6 : glyph.width;
-    return { character, glyph, ideograph, advance: width * widthScale + (ideograph && !nativeDual ? HAN_EXTRA_COLUMNS : 0) };
+    const width = reference && SMALL_MARK.test(character) ? 6 : glyph.width;
+    return { character, glyph, ideograph, advance: width * widthScale + (ideograph && !reference ? HAN_EXTRA_COLUMNS : 0) };
   });
   const totalAdvance = glyphs.reduce((sum, { advance }) => sum + advance, 0);
   const separators = Math.max(0, glyphs.length - 1);
-  const requestedGap = nativeDual ? 1 : thinLedGlyphGap(widthReferenceHeight);
+  const requestedGap = reference ? 1 : thinLedGlyphGap(widthReferenceHeight);
   const width = Math.min(Math.round(totalAdvance) + separators * requestedGap, maxWidth);
   const gap = separators ? Math.max(0, Math.min(requestedGap, Math.floor((width - glyphs.length) / separators))) : 0;
   const scaleX = (width - separators * gap) / Math.max(1, totalAdvance);
@@ -233,33 +248,22 @@ export function thinLedText(message: string, height: number, {
     position += advance;
     const right = Math.max(left + 1, Math.round(position * scaleX) + index * gap);
     const columns = right - left;
-    if (nativeDual) return {
-      glyphWidth: columns, rows: fitDualGlyph(character, glyph, columns, height),
-      left, columns, snapColumn: Math.floor,
-    };
-    // 把新增的一列分配到字身内部，避免它落在字模边缘的空白里。
-    const snapColumn = ideograph && columns > glyph.width ? Math.round : Math.floor;
-    return { glyphWidth: glyph.width, rows: fitGlyphRows(glyph, height, ideograph), left, columns, snapColumn };
+    const pixels = reference ? fitThinGlyph(character, glyph, columns, height) : fitPhotoGlyph(glyph, columns, height, ideograph);
+    return { pixels, left, columns };
   });
   const layout: ThinLedText = {
-    width, gap, space: nativeDual ? Math.round(6 * widthScale) + requestedGap : thinLedSpaceWidth(widthReferenceHeight),
+    width, gap, space: Math.round(6 * widthScale) + requestedGap,
     draw(ctx, x, y, from, to) {
       // Snap once for the entire string so horizontal motion cannot change any glyph.
       const origin = Math.round(x);
       const top = Math.round(y);
-      for (const { glyphWidth, rows, left, columns, snapColumn } of positions) {
+      for (const { pixels, left, columns } of positions) {
         const glyphX = origin + left;
         if (glyphX >= to) break;
         if (glyphX + columns <= from) continue;
-        const stride = nativeDual ? columns : NATIVE_ROWS;
-        for (let row = 0; row < rows.length; row++) {
-          const bits = rows[row];
-          if (!bits) continue;
-          for (let col = 0; col < glyphWidth; col++) {
-            if (!(bits & (1 << (stride - 1 - col)))) continue;
-            const start = glyphX + snapColumn(col * columns / glyphWidth);
-            const end = glyphX + snapColumn((col + 1) * columns / glyphWidth);
-            ctx.fillRect(start, top + row, Math.max(1, end - start), 1);
+        for (let row = 0; row < height; row++) {
+          for (let col = 0; col < columns; col++) {
+            if (pixels[row * columns + col]) ctx.fillRect(glyphX + col, top + row, 1, 1);
           }
         }
       }
@@ -272,8 +276,4 @@ export function thinLedText(message: string, height: number, {
 
 function thinLedGlyphGap(height: number): number {
   return Math.max(1, Math.round(GLYPH_GAP * height / NATIVE_ROWS));
-}
-
-export function thinLedSpaceWidth(height: number): number {
-  return Math.round(6 * height / NATIVE_ROWS) + thinLedGlyphGap(height);
 }

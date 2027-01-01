@@ -19,10 +19,9 @@ interface TextWindow {
   rows: number;
   pitch: number;
   dual: boolean;
-  nativeDual: boolean;
   measured09: boolean;
   anchorTerminal: boolean;
-  thinChinese: boolean;
+  thinChinese?: '09A02' | '10A02-back';
   serifEnglish: boolean;
   typeface: string;
 }
@@ -71,12 +70,15 @@ function measureRun(ctx: Ctx, text: string, state: StudioState, view: TextWindow
   const size = row.size * state.fontScale;
   const terminal = view.anchorTerminal && !single && !english && !fixed ? state.terminal || state.direction : '';
   if (!english && view.thinChinese) {
-    const nativeDual = view.nativeDual && !single;
-    const inkHeight = nativeDual ? Math.min(row.size, Math.max(12, Math.round(size))) : height - 2;
-    const widthReferenceHeight = nativeDual
-      ? Math.min(height + 2, Math.max(12, Math.round(size)))
+    // A 16-row single-line display uses the same full 16×16 cell as the upper row of 09A02.
+    const reference = view.thinChinese === '09A02';
+    const cell = single && height === 16 ? 16 : row.size;
+    const scaled = Math.max(12, Math.round(cell * state.fontScale));
+    const inkHeight = reference ? Math.min(cell, scaled) : height - 2;
+    const widthReferenceHeight = reference
+      ? Math.min(height + 2, scaled)
       : Math.min(height - 2, Math.max(10, Math.round(size * .8)));
-    const options = { widthReferenceHeight, nativeDual, maxWidth: fixed ? columns : undefined };
+    const options = { widthReferenceHeight, style: view.thinChinese, maxWidth: fixed ? columns : undefined };
     const bitmap = thinLedText(text, inkHeight, options);
     return {
       width: bitmap.width, space: bitmap.space,

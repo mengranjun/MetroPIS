@@ -86,7 +86,7 @@ test('原生双行屏的中英文都能滚到箭尾邻列，另一端用到最�
   }
 });
 
-test('中文细字开关随屏幕样式显示并记住选择', async ({ page }) => {
+test('中文细字开关跨屏幕样式记住选择', async ({ page }) => {
   await page.goto('/');
   const animation = page.getByRole('tab', { name: '动画', exact: true });
   await animation.click();
@@ -105,7 +105,7 @@ test('中文细字开关随屏幕样式显示并记住选择', async ({ page }) 
     await expect(toggle).toBeVisible();
   }
   await preset.selectOption('09A01');
-  await expect(toggle).toHaveCount(0);
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
 });
 
 test('09A02 可在折叠状态下恢复旧箭头并保留红字和滚动速度', async ({ page }) => {
@@ -153,7 +153,7 @@ test('系统字形带抗锯齿时，内置字模放大后横竖仍为单点宽�
     };
     try {
       return [14, 16, 21].map(size => {
-        const bitmap = thinLedText('日日', size, { nativeDual: true });
+        const bitmap = thinLedText('日日', size);
         const read = (x: number) => {
           ctx.clearRect(0, 0, bitmap.width, size);
           bitmap.draw(ctx, x, 0, 0, bitmap.width);

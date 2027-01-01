@@ -1,4 +1,4 @@
-import { buildMessageParts, getPreset, getTerminalEnglish, type SpokenNames } from './data';
+import { buildMessageParts, getOrdinaryAnnouncementTemplates, getPreset, getTerminalEnglish, type SpokenNames } from './data';
 import type { PronunciationReading, StudioState } from './model';
 import type { VoiceLanguage } from './voice-profiles';
 import { pronunciationRun, resolvePronunciation, type PronunciationRun } from './station-pronunciation';
@@ -9,14 +9,23 @@ export function getScenePronunciation(state: StudioState) {
     state.nextStation, state.nextStationEn, state.terminal || state.direction, getTerminalEnglish(state));
 }
 
+// Resolve each field separately. An edited AI template must not freeze the other languages or phases.
+export function getAiTemplates(state: StudioState) {
+  return {
+    ...getOrdinaryAnnouncementTemplates(state),
+    ...state.ordinaryTemplates?.[state.presetId],
+    ...state.aiSpeechTemplates?.[state.presetId],
+  };
+}
+
 function renderSpeech(state: StudioState, names?: SpokenNames): Record<VoiceLanguage, string> {
   const customZh = state.phase === 'next' ? state.aiSpeechText?.nextZh : state.aiSpeechText?.arrivalZh;
   const customEn = state.phase === 'next' ? state.aiSpeechText?.nextEn : state.aiSpeechText?.arrivalEn;
-  // 共用线路报站规则，普通模板来自 AI 设置，终点和停留使用内置文案。
+  // 先套用模板和发音卡。单场景手改的全文（包括空串）优先，屏幕全文覆盖不参与朗读。
   const { chinese, english } = buildMessageParts({
     ...state,
     customMessage: '',
-    ordinaryTemplates: state.aiSpeechTemplates,
+    ordinaryTemplates: { [state.presetId]: getAiTemplates(state) },
     terminalNextZh: undefined,
     terminalNextEn: undefined,
     terminalArrivalZh: undefined,

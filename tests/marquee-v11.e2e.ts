@@ -46,6 +46,36 @@ test('adaptive rendering ends one full pass and respects scope and blank entry',
   expect([results.disabledBack, results.staticGangway, results.overdoor]).toEqual([0, 0, 0]);
 });
 
+test('文字起点按各屏滚动区计算，首帧与自适应时长一致', async ({page}) => {
+  await page.goto('/');
+  const frames = await page.evaluate(async () => {
+    const {DEFAULT_STATE} = await import('/src/data.ts');
+    const {renderScreen, getAdaptiveVisualDuration} = await import('/src/renderer.ts');
+    const canvas = document.createElement('canvas');
+    canvas.getContext('2d', {willReadFrequently:true});
+    const scene = {...DEFAULT_STATE, presetId:'06C02', customMessage:'测试文字',
+      arrowPosition:'both' as const, gangwayWidth:960, backToBackWidth:820, speed:200, tvSpeed:350, backToBackSpeed:175};
+    return (['gangway','backToBack','tv'] as const).map(scope => {
+      const sample = (percent: number, time = 0) => {
+        const state = {...scene, scrollStartPercent:percent};
+        renderScreen(canvas, state, time, scope);
+        return {image:canvas.toDataURL(), duration:getAdaptiveVisualDuration(state,scope)};
+      };
+      const left = sample(0), middle = sample(50), right = sample(100);
+      const elapsed = middle.duration - left.duration;
+      return {elapsed, remaining:right.duration - middle.duration, moved:left.image !== middle.image,
+        aligned:sample(50,elapsed).image === left.image};
+    });
+  });
+  for (const frame of frames) {
+    expect(frame.elapsed).toBeGreaterThan(0);
+    expect(frame.elapsed).toBeCloseTo(frame.remaining);
+    expect(frame.moved && frame.aligned).toBe(true);
+  }
+  expect(frames[0].elapsed).toBeCloseTo((Math.floor((960 - 114) / (110 / 16)) - 26) * (110 / 16) / 400);
+  expect(frames[2].elapsed).toBeCloseTo(649 / 700);
+});
+
 test('modern dark-glass renderers do not draw a bright bottom stripe', async ({ page }) => {
   await page.goto('/');
   const brightest = await page.evaluate(async () => {

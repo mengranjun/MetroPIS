@@ -10,6 +10,8 @@ export interface ExportOptions {
   timeline?: readonly TimelineSegment[];
   scope: ScreenScope;
   audioFile?: File | null;
+  /** Duration of the actual generated WAV, even when no audio stream is embedded. */
+  aiAudioSeconds?: number;
   loopAudio?: boolean;
   videoFile?: File | null;
   settings?: ExportSettings;
@@ -47,7 +49,7 @@ async function responseError(response: Response): Promise<Error> {
 }
 
 /** 录制 Canvas 与混入的音频。本地版再用 FFmpeg 转码。 */
-export async function exportVideo({ state, timeline, scope, audioFile, loopAudio, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
+export async function exportVideo({ state, timeline, scope, audioFile, aiAudioSeconds, loopAudio, videoFile, settings, onProgress, signal }: ExportOptions): Promise<Blob> {
   checkCancelled(signal);
   const snapshot = { ...state };
   const fps = settings?.fps ?? 30;
@@ -179,12 +181,14 @@ export async function exportVideo({ state, timeline, scope, audioFile, loopAudio
       audioSeconds = decoded.duration;
     }
 
-    const duration = timelineDuration ?? estimateExportDuration(snapshot, scope, settings, audioSeconds);
+    const duration = timelineDuration ?? estimateExportDuration(snapshot, scope, settings, aiAudioSeconds ?? audioSeconds);
+    if (duration <= 0) throw new Error('没有可用于计时的 AI 报站音频，请检查朗读文本和参考音色。');
     if (duration > EXPORT_LIMITS.adaptiveDuration.max)
-      throw new Error('自适应时长超过 20 分钟，请提高滚动速度或选择自定义时长。');
+      throw new Error(settings?.durationMode === 'ai' ? 'AI 报站超过 20 分钟，请缩短朗读文本。'
+        : '自适应时长超过 20 分钟，请提高滚动速度或选择自定义时长。');
     const durationLabel = Number(duration.toFixed(2));
     const volume = timeline ? 1 : Math.max(0, Math.min(1, Number.isFinite(snapshot.volume) ? snapshot.volume : 1));
-    const loop = !timeline && !adaptive && (loopAudio ?? snapshot.loop);
+    const loop = !timeline && !adaptive && settings?.durationMode !== 'ai' && (loopAudio ?? snapshot.loop);
     const videoBitsPerSecond = bitrate === undefined
       ? Math.min(12_000_000, Math.max(2_500_000, width * height * 5))
       : Math.max(4_000_000, bitrate);

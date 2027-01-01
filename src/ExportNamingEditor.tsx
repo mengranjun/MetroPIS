@@ -11,6 +11,7 @@ import {
   getNamingTemplateKey,
   MAX_NAMING_LABEL_LENGTH,
   MAX_NAMING_TEMPLATE_LENGTH,
+  pairedWavFilename,
   PRONUNCIATION_TOKENS,
   type ExportNamingConfig,
   type ExportNamingPreset,
@@ -22,6 +23,7 @@ import './export-naming.css';
 type Props = FormatExportFilenameInput & {
   onChange: (next: ExportNamingConfig) => void;
   disabled?: boolean;
+  paired?: boolean;
 };
 
 function TemplateInput({ label, mode, value, placeholder, tokens, onChange }: {
@@ -89,13 +91,13 @@ export function PronunciationNamingEditor({ station, lineName, template, onChang
   </details>;
 }
 
-export function ExportNamingEditor({ onChange, disabled = false, ...preview }: Props) {
+export function ExportNamingEditor({ onChange, disabled = false, paired = false, ...preview }: Props) {
   const { config, kind, mode, phase } = preview;
   const templateKey = getNamingTemplateKey(kind, mode);
   const presetValue = detectNamingPreset(config);
   const template = config[templateKey].trim() || DEFAULT_EXPORT_NAMING[templateKey];
   const showPhase = mode === 'scene' && template.includes('{phase}');
-  const showType = template.includes('{type}');
+  const showType = !paired && template.includes('{type}');
   const tokens = EXPORT_NAMING_TOKENS.filter(item =>
     (!item.kind || item.kind === kind) && (!item.mode || item.mode === mode));
   const currentFilename = formatExportFilename(preview);
@@ -107,12 +109,14 @@ export function ExportNamingEditor({ onChange, disabled = false, ...preview }: P
   }
 
   const modeLabel = mode === 'timeline' ? '连续报站' : '单场景';
-  const kindLabel = kind === 'audio' ? 'AI 音频' : '视频';
+  const kindLabel = paired ? '视频与 WAV 共用' : kind === 'audio' ? 'AI 音频' : '视频';
 
   return <details className="advanced-panel export-naming-panel">
     <summary>
       <span>自定义导出命名</span>
-      <small className="export-naming-summary-preview" title={currentFilename}>{currentFilename}</small>
+      <small className="export-naming-summary-preview" title={currentFilename}>
+        {currentFilename}{paired && <><br/>{pairedWavFilename(currentFilename)}</>}
+      </small>
     </summary>
     <fieldset className="export-naming-fields" disabled={disabled}>
       <Field label="通用方案（视频和 AI 音频）"
@@ -132,6 +136,7 @@ export function ExportNamingEditor({ onChange, disabled = false, ...preview }: P
       </Field>
       <TemplateInput label={`${modeLabel} · ${kindLabel}命名模板`} mode={mode} value={config[templateKey]}
         placeholder={DEFAULT_EXPORT_NAMING[templateKey]} tokens={tokens} onChange={value => updateField(templateKey, value)}/>
+      {paired && <p className="export-note">两份文件共用视频模板，「类型」显示为「报站」。单独导出音频的模板保持不变。</p>}
       {(showPhase || showType) && <div className="export-naming-labels">
         {showPhase && <Field label="下一站文字">
           <input type="text" aria-label="下一站命名文字" maxLength={MAX_NAMING_LABEL_LENGTH}
@@ -155,7 +160,10 @@ export function ExportNamingEditor({ onChange, disabled = false, ...preview }: P
         </Field>}
       </div>}
       <div className="export-naming-preview" aria-live="polite">
-        {mode === 'scene' ? <>
+        {paired ? <>
+          <p><b>视频</b><span>{currentFilename}</span></p>
+          <p><b>音频</b><span>{pairedWavFilename(currentFilename)}</span></p>
+        </> : mode === 'scene' ? <>
           <p data-current={phase === 'next'}><b>下一站</b><span>{nextFilename}</span></p>
           <p data-current={phase === 'arriving'}><b>到站</b><span>{arrivalFilename}</span></p>
           {nextFilename === arrivalFilename && <small>两个阶段的文件名相同。可插入「阶段」并设置不同文字。</small>}
